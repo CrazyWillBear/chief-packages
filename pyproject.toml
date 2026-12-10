@@ -39,6 +39,9 @@ dev = [
     "google-auth>=2",
     # playwright's browser-login server (cdp_client) talks CDP over websockets.
     "websockets>=13",
+    # core's config writer (chief.config.write, pulled in via chief.mcpclient)
+    # round-trips config.yaml with ruamel.
+    "ruamel-yaml>=0.19.1",
 ]
 
 [tool.uv]

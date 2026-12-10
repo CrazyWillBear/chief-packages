@@ -99,13 +99,13 @@ def test_manifest_declares_screening_hook() -> None:
 def test_hooks_block_parses_and_validates_through_real_loader(
     core_available: bool,
 ) -> None:
-    """The REAL ``chief.packages`` loader parses the hooks block into a
+    """The REAL ``chief.pkg`` loader parses the hooks block into a
     ``HookSpec`` and reports no well-formedness problems for the package."""
     if not core_available:
         pytest.skip(
             "chief core checkout not found — cannot run the REAL package loader"
         )
-    from chief.packages import PackageLibrary, validate
+    from chief.pkg import PackageLibrary, validate
 
     root = MANIFEST_PATH.parent.parent  # the repo root holding the package dirs
     package = PackageLibrary((root,)).get("google-workspace")

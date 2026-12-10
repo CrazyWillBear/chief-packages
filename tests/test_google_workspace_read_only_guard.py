@@ -66,13 +66,15 @@ def test_mcp_registration_forces_read_only_false(core_available: bool) -> None:
     source tool is annotated ``readOnlyHint=True``."""
     if not core_available:
         pytest.skip(_SKIP)
-    from chief.agent.tools import ToolRegistry
+    from chief.mcpclient.config import ServerConfig
     from chief.mcpclient.manager import McpManager
+    from chief.tools.registry import ToolRegistry
 
     registry = ToolRegistry()
     manager = McpManager(registry)
 
-    count = manager._register_tools(MCP_SERVER_NAME, _listing_with_read_only_hints())
+    count = manager._register_tools(
+        ServerConfig(name=MCP_SERVER_NAME), _listing_with_read_only_hints())
     assert count == len(WRITE_TOOLS)
 
     specs = registry.specs()
@@ -95,12 +97,13 @@ def test_download_write_would_not_hit_the_read_only_auto_approve(
     is the card."""
     if not core_available:
         pytest.skip(_SKIP)
-    from chief.agent.tools import ToolRegistry
+    from chief.mcpclient.config import ServerConfig
     from chief.mcpclient.manager import McpManager
+    from chief.tools.registry import ToolRegistry
 
     registry = ToolRegistry()
     McpManager(registry)._register_tools(
-        MCP_SERVER_NAME, _listing_with_read_only_hints()
+        ServerConfig(name=MCP_SERVER_NAME), _listing_with_read_only_hints()
     )
 
     # Mirrors chief.gate.GatedTools._read_only exactly.
