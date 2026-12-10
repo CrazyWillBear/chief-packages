@@ -1,0 +1,20 @@
+name: exa-search
+description: Web search and page fetch via Exa's hosted MCP server — clean, LLM-ready results; keyless (rate-limited) or with an API key.
+dependencies:
+  - screening
+mcp_servers:
+  # Informational: install wires the real entry into config.yaml through
+  # scripts/exa_wire.py (it adds the x-api-key header only when the
+  # exa_api_key secret exists, so a keyless install still connects).
+  exa:
+    url: https://mcp.exa.ai/mcp?tools=web_search_exa,web_fetch_exa,web_search_advanced_exa
+skills:
+  - skills/exa-search
+config_keys:
+  - mcp_servers.exa
+  - gate.approved
+# exa_api_key is OPTIONAL (secrets/exa_api_key or env EXA_API_KEY): without it
+# the hosted server runs anonymously at a lower rate limit. Not listed here so
+# `chief-pkg verify` does not fail a keyless install.
+secrets: []
+python_deps: []

@@ -35,6 +35,7 @@ absence is the completion signal.
 - **apple-reminders** — Apple Reminders via the remindctl CLI — add, list, complete, with due-vs-alarm handling.
 - **claude-code** — Delegate coding tasks on other projects to the Claude Code CLI in one-shot print mode.
 - **duckduckgo-search** — Free web search (text/news) via the ddgs CLI — no API key.
+- **exa-search** — Web search and page fetch via Exa's hosted MCP server — clean, LLM-ready results; keyless (rate-limited) or with an API key.
 - **maps** — Geocoding, nearby places, routes, and timezones via OpenStreetMap/OSRM — keyless, stdlib-only.
 - **ocr-and-documents** — Extract text from PDFs, DOCX, and EPUBs (pymupdf, python-docx) — chief's only way to read documents.
 - **playwright** — Drive a real Chrome via the Playwright MCP server — one tab per chief session on a shared, persistent profile; log it into sites from your phone via one-time links over the tailnet. Actions raise approval cards.
