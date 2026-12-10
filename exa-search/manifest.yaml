@@ -13,7 +13,8 @@ skills:
 config_keys:
   - mcp_servers.exa
   - gate.approved
-# exa_api_key is OPTIONAL (secrets/exa_api_key or env EXA_API_KEY): without it
+  - typesafe.screen_tools
+# exa_api_key is OPTIONAL (secrets/exa_api_key): without it
 # the hosted server runs anonymously at a lower rate limit. Not listed here so
 # `chief-pkg verify` does not fail a keyless install.
 secrets: []

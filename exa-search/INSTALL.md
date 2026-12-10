@@ -11,14 +11,17 @@ Results come back as clean text, so there is no HTML scraping step.
    only if rate limits actually bite. With a key, every call spends the
    account's credits (free Starter tier: $10/month, about 2,500 searches).
    To add one: the owner creates it at <https://dashboard.exa.ai/api-keys> and
-   writes it to `secrets/exa_api_key` themselves (or sets env `EXA_API_KEY`).
+   writes it to `secrets/exa_api_key` themselves. Only that file counts: an
+   `EXA_API_KEY` env var in your shell may not reach chief's own process.
    Never have them paste it into chat. The key never lands in `config.yaml`:
    the entry carries `x-api-key: ${secret:exa_api_key}`, which core expands at
    connect time.
 2. **Hide from any threads?** (e.g. group chats). Needs a core with per-thread
-   MCP opt-out (chief v0.19.0+). For each thread the owner names, call
-   `session action=mcp_hide thread_key=<thread> mcp=["mcp_exa_*"]`. Each change
-   raises an owner approval card and applies only on yes. Do this **before**
+   MCP opt-out (chief v0.19.0+). `mcp_hide` REPLACES a thread's whole hide
+   list, so for each thread the owner names: first read the current list with
+   `session action=mcp_hide thread_key=<thread>` (no `mcp`, no card), then call
+   it again with `mcp=` that list plus `"mcp_exa_*"`. Each change raises an
+   owner approval card and applies only on yes. Do this **before**
    the `restart` in Steps so Exa is never visible there (a glob that matches no
    tool yet is stored with a note, not refused). On an older core, skip this
    and tell the owner it isn't available yet.
@@ -37,6 +40,11 @@ Results come back as clean text, so there is no HTML scraping step.
      `typesafe.screen_tools` **if** that list is set (absent means core's
      default, which already screens `mcp_*`);
    - records the install (`chief.registry_apply`).
+
+   It merges into an existing `mcp_servers.exa` entry (managing only `url`,
+   the key header, and a default `timeout`), but rewrites `config.yaml` with
+   PyYAML, so **comments in `config.yaml` are dropped**. Tell the owner before
+   running it if their config has comments they care about.
 2. `restart`.
 3. Verify: `uv run chief-pkg verify exa-search` is clean, then call
    `mcp_exa_web_search_exa` with a real query and `numResults: 3`, and confirm

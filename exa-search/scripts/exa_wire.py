@@ -4,12 +4,18 @@
 owner's ``gate.approved`` and ``typesafe.screen_tools``; this unions instead,
 and ``unwire`` removes only what ``wire`` added.
 
-The API key never enters config: when the ``exa_api_key`` secret exists
-(``secrets/exa_api_key`` or env ``EXA_API_KEY``) the entry carries an
+The API key never enters config: when the ``exa_api_key`` secret file exists
+(``secrets/exa_api_key``) the entry carries an
 ``x-api-key: ${secret:exa_api_key}`` header that core expands at connect time.
 Without it the header is left off and the server runs anonymously. A header
 pointing at a missing secret would make core drop the whole server, so the
-header is only written when the secret is really there.
+header is only written when the secret is really there. Only the file counts:
+an ``EXA_API_KEY`` in the installer's shell may not reach chief's own process.
+
+``wire`` merges into an existing ``mcp_servers.exa`` entry: it manages ``url``
+and the ``x-api-key`` header, sets ``timeout`` only when absent, and keeps any
+other field the owner added. Config is rewritten with ``yaml.safe_dump``, so
+YAML comments in ``config.yaml`` are not preserved.
 
 Usage: exa_wire.py {wire|unwire|tools} ROOT
 """
@@ -19,6 +25,7 @@ from __future__ import annotations
 import copy
 import os
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -41,10 +48,7 @@ def gated_tools() -> list[str]:
     return [gated_name(t) for t in TOOLS]
 
 
-def has_key(root: Path, environ: dict[str, str] | None = None) -> bool:
-    env = os.environ if environ is None else environ
-    if env.get(SECRET.upper(), "").strip():
-        return True
+def has_key(root: Path) -> bool:
     path = root / "secrets" / SECRET
     return path.is_file() and bool(path.read_text().strip())
 
@@ -69,7 +73,20 @@ def wire(config: dict[str, Any], with_key: bool) -> dict[str, Any]:
     """``config`` with the server, gate approvals, and screening wired in."""
     out = copy.deepcopy(config)
     servers = out["mcp_servers"] = out.get("mcp_servers") or {}
-    servers[SERVER_NAME] = server_entry(with_key)
+    current = servers.get(SERVER_NAME)
+    entry = dict(current) if isinstance(current, dict) else {}
+    managed = server_entry(with_key)
+    entry["url"] = managed["url"]
+    entry.setdefault("timeout", managed["timeout"])
+    headers = entry.get("headers")
+    headers = dict(headers) if isinstance(headers, dict) else {}
+    headers.pop("x-api-key", None)
+    headers.update(managed.get("headers", {}))
+    if headers:
+        entry["headers"] = headers
+    else:
+        entry.pop("headers", None)
+    servers[SERVER_NAME] = entry
     gate = out["gate"] = out.get("gate") or {}
     gate["approved"] = _union(gate.get("approved"), gated_tools())
     # Only extend an explicit screen list. Absent means core's default, which
@@ -81,15 +98,27 @@ def wire(config: dict[str, Any], with_key: bool) -> dict[str, Any]:
 
 
 def unwire(config: dict[str, Any]) -> dict[str, Any]:
-    """``config`` with everything ``wire`` added removed; all else kept."""
+    """``config`` with everything ``wire`` added removed; all else kept.
+
+    Containers left empty (``mcp_servers``, ``gate.approved``, ``gate``) are
+    dropped: core reads absent and empty the same. ``screen_tools`` is never
+    dropped, since an absent list means core's default, not "screen nothing".
+    Exa tools the owner approved before install are removed too.
+    """
     out = copy.deepcopy(config)
     servers = out.get("mcp_servers")
     if isinstance(servers, dict):
         servers.pop(SERVER_NAME, None)
+        if not servers:
+            del out["mcp_servers"]
     gate = out.get("gate")
     if isinstance(gate, dict) and isinstance(gate.get("approved"), list):
         ours = set(gated_tools())
         gate["approved"] = [t for t in gate["approved"] if t not in ours]
+        if not gate["approved"]:
+            del gate["approved"]
+        if not gate:
+            del out["gate"]
     typesafe = out.get("typesafe")
     if isinstance(typesafe, dict) and isinstance(typesafe.get("screen_tools"), list):
         typesafe["screen_tools"] = [
@@ -98,12 +127,27 @@ def unwire(config: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _write_atomic(path: Path, text: str) -> None:
+    """Write via a temp file in the same dir so a crash never half-writes."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(fd, "w") as handle:
+            handle.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
 def main(argv: list[str]) -> int:
     if len(argv) == 2 and argv[0] in ("wire", "unwire"):
         import yaml
 
         root = Path(argv[1]).resolve()
         path = root / "config.yaml"
+        if argv[0] == "unwire" and not path.exists():
+            print("exa: no config.yaml, nothing to unwire")
+            return 0
         raw = yaml.safe_load(path.read_text()) if path.exists() else None
         if argv[0] == "wire":
             key = has_key(root)
@@ -112,7 +156,7 @@ def main(argv: list[str]) -> int:
         else:
             new = unwire(raw or {})
             print("exa: unwired")
-        path.write_text(yaml.safe_dump(new, sort_keys=False))
+        _write_atomic(path, yaml.safe_dump(new, sort_keys=False))
         return 0
     if argv == ["tools"]:
         print("\n".join(gated_tools()))
