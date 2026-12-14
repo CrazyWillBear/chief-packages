@@ -258,3 +258,62 @@ def test_the_enrol_command_prints_a_link(
     assert link.startswith(f"{URL}/enroll/")
     token = link.rpartition("/")[2]
     assert bw_approvals.Approvals(directory, URL).enrollment_open(token)
+
+
+@pytest.mark.parametrize(
+    "granted,other",
+    [(bw_approvals.RUN, bw_approvals.FILL), (bw_approvals.FILL, bw_approvals.RUN)],
+)
+def test_a_standing_approval_covers_only_its_action(
+    approvals: bw_approvals.Approvals, granted: str, other: str
+) -> None:
+    request_id = approvals.request("id-1", "Example", "", "s1", action=granted)
+    approvals.approve(request_id, bw_approvals.ALWAYS)
+    assert approvals.standing("id-1", granted)
+    assert not approvals.standing("id-1", other)
+
+
+def test_revoking_a_run_grant_leaves_the_fill_grant(
+    approvals: bw_approvals.Approvals,
+) -> None:
+    def run_request() -> str:
+        return approvals.request("id-1", "Example", "", "s1", action=bw_approvals.RUN)
+
+    fill = _request(approvals)
+    approvals.approve(fill, bw_approvals.ALWAYS)
+    run = run_request()
+    approvals.approve(run, bw_approvals.ALWAYS)
+    once = run_request()
+    approvals.approve(once, bw_approvals.ONCE)
+
+    assert approvals.revoke(bw_approvals.standing_key("id-1", bw_approvals.RUN))
+    assert not approvals.standing("id-1", bw_approvals.RUN)
+    assert approvals.standing("id-1")
+    assert approvals.get(run) is None
+    assert approvals.get(fill) is not None and approvals.get(once) is not None
+
+
+def test_a_run_request_keeps_what_will_run(
+    approvals: bw_approvals.Approvals, directory: Path
+) -> None:
+    request_id = approvals.request(
+        "id-1",
+        "Example",
+        "",
+        "s1",
+        action=bw_approvals.RUN,
+        var="TOKEN",
+        command="true",
+        field="pin",
+    )
+    found = approvals.get(request_id)
+    assert found is not None
+    assert (found.var, found.command, found.field) == ("TOKEN", "true", "pin")
+
+    state = json.loads((directory / "state.json").read_text())
+    for key in ("var", "command", "field"):
+        del state["requests"][request_id][key]
+    (directory / "state.json").write_text(json.dumps(state))
+    found = approvals.get(request_id)
+    assert found is not None
+    assert (found.var, found.command, found.field) == ("", "", "")

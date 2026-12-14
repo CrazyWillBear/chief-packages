@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from typing import Any
 
 MAX_REQUEST_BYTES = 4096
@@ -17,7 +18,10 @@ OPS: dict[str, frozenset[str]] = {  # op -> exactly the keys its request has
     "vault_list": frozenset({"op"}),
     "vault_fill_login": frozenset({"op", "item", "session"}),
     "vault_status": frozenset({"op", "id", "session"}),
+    "vault_run_with_secret": frozenset({"op", "item", "var", "command", "session"}),
 }
+OPTIONAL = {"vault_run_with_secret": frozenset({"field"})}
+VAR_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
 
 
 class BadRequest(Exception):
@@ -46,10 +50,12 @@ async def read_request(reader: asyncio.StreamReader) -> dict[str, str]:
     op = request.get("op")
     if not isinstance(op, str) or op not in OPS:
         raise BadRequest("unknown op")
-    if set(request) != OPS[op]:
+    if not OPS[op] <= set(request) <= OPS[op] | OPTIONAL.get(op, frozenset()):
         raise BadRequest(f"{op} takes exactly {', '.join(sorted(OPS[op]))}")
     if not all(isinstance(v, str) and v for v in request.values()):
         raise BadRequest("every value must be a non-empty string")
+    if op == "vault_run_with_secret" and not VAR_NAME.fullmatch(request["var"]):
+        raise BadRequest("var must be an environment variable name")
     return request
 
 
