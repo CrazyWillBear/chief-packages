@@ -12,12 +12,14 @@ and a newline, the host answers ``{"target_id": "<CDP id>"}`` or
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
 import shutil
 import stat
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -43,9 +45,36 @@ def answer(target_of: TargetOf, line: bytes) -> dict[str, str]:
     return {"target_id": target_id}
 
 
-async def serve(
-    path: Path, target_of: TargetOf, group: str | None = None
-) -> asyncio.Server:
+@dataclass
+class Listener:
+    """A listening lookup socket, and which file on disk is ours."""
+
+    server: asyncio.Server
+    path: Path
+    inode: int
+
+    async def close(self) -> None:
+        """Stop listening. The file goes only if it is still the one we bound:
+        a newer host may have put its own at the path."""
+        # Checked while still listening, so our inode cannot have been reused.
+        with contextlib.suppress(FileNotFoundError):
+            if self.path.stat().st_ino == self.inode:
+                self.path.unlink()
+        self.server.close()
+        await self.server.wait_closed()
+
+
+async def _answers(path: Path) -> bool:
+    """Whether a host is listening on ``path`` (not one a crash left behind)."""
+    try:
+        _, writer = await asyncio.open_unix_connection(path)
+    except ConnectionRefusedError:
+        return False
+    writer.close()
+    return True
+
+
+async def serve(path: Path, target_of: TargetOf, group: str | None = None) -> Listener:
     """Listen on ``path``: owner-only, or also ``group`` when one is given."""
 
     async def handle(
@@ -69,6 +98,8 @@ async def serve(
     if path.exists():
         if not stat.S_ISSOCK(path.stat().st_mode):
             raise RuntimeError(f"{path} exists and is not a socket")
+        if await _answers(path):
+            raise RuntimeError(f"{path} is in use by another host")
         path.unlink()  # left by a host that crashed
     # Owner-only from the moment it exists; widened below if asked.
     umask = os.umask(0o177)
@@ -81,7 +112,7 @@ async def serve(
         os.chmod(path, 0o660)
     else:
         os.chmod(path, 0o600)
-    return server
+    return Listener(server, path, path.stat().st_ino)
 
 
 async def lookup(path: Path, session: str) -> str:

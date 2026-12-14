@@ -48,12 +48,11 @@ def _served(
     group: str | None = None,
 ) -> Any:
     async def go() -> Any:
-        server = await tab_lookup.serve(path, TARGET_OF, group)
+        lookups = await tab_lookup.serve(path, TARGET_OF, group)
         try:
             return await scenario()
         finally:
-            server.close()
-            await server.wait_closed()
+            await lookups.close()
 
     return asyncio.run(go())
 
@@ -164,6 +163,37 @@ def test_a_regular_file_is_never_overwritten(sock: Path) -> None:
     assert sock.read_text() == "precious"
 
 
+def test_a_live_hosts_socket_is_not_taken_over(sock: Path) -> None:
+    async def scenario() -> str:
+        with pytest.raises(RuntimeError, match="in use"):
+            await tab_lookup.serve(sock, {"a": "T9"}.get)
+        return str(await tab_lookup.lookup(sock, "a"))
+
+    assert _served(sock, scenario) == "T1"
+
+
+def test_closing_removes_the_socket(sock: Path) -> None:
+    async def scenario() -> None:
+        return None
+
+    _served(sock, scenario)
+    assert not sock.exists()
+
+
+def test_closing_leaves_a_newer_hosts_socket(sock: Path) -> None:
+    async def go() -> str:
+        old = await tab_lookup.serve(sock, TARGET_OF)
+        sock.unlink()
+        new = await tab_lookup.serve(sock, {"a": "T9"}.get)
+        try:
+            await old.close()
+            return str(await tab_lookup.lookup(sock, "a"))
+        finally:
+            await new.close()
+
+    assert asyncio.run(go()) == "T9"
+
+
 def test_install_copies_the_module_the_host_imports() -> None:
     assert "tab_lookup.py" in (repo_root() / "playwright" / "install.sh").read_text()
 
@@ -228,8 +258,7 @@ async def _two_sessions(binary: str, port: int, tmp: Path) -> None:
     finally:
         await pool.close_all()
         if lookups is not None:
-            lookups.close()
-            await lookups.wait_closed()
+            await lookups.close()
 
 
 @pytest.mark.timeout(120)

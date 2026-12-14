@@ -259,10 +259,10 @@ async def main() -> None:
     # survives (logins intact) for the next instance.
     await asyncio.wait([stdio, background[0]], return_when=asyncio.FIRST_COMPLETED)
     viewer.should_exit = True
+    # Before the slow tab closing: a restart may already be starting, and a
+    # new host will not take over a socket that still answers.
+    await lookups.close()
     await pool.close_all()
-    lookups.close()
-    await lookups.wait_closed()
-    TAB_SOCKET.unlink(missing_ok=True)
     for task in [stdio, *background]:
         task.cancel()
     await asyncio.gather(stdio, *background, return_exceptions=True)
