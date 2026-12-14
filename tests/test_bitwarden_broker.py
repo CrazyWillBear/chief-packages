@@ -19,6 +19,7 @@ import bw_approvals
 import bw_broker
 import bw_fill
 import bw_match
+import bw_passkey
 import bw_vault
 import pytest
 import tab_lookup
@@ -539,6 +540,34 @@ def test_the_wrong_site_asks_for_no_approval(broker: Broker) -> None:
 
     broker.run(scenario)
     assert broker.audit() == []
+    assert broker.fill.calls == []
+
+
+def _with_passkey(rp_id: str) -> Any:
+    passkey = bw_passkey.SitePasskey("cred", rp_id, "", 0, "key-SECRET")
+    return dataclasses.replace(LOGIN, passkey=passkey)
+
+
+def test_a_passkey_for_another_site_asks_for_no_approval(broker: Broker) -> None:
+    broker.vault.found = _with_passkey("other.example")
+
+    async def scenario() -> None:
+        reply = await broker.ask(FILL)
+        assert reply["ok"] is False
+        assert "passkey is for" in reply["error"]
+
+    broker.run(scenario)
+    assert broker.audit() == []
+    assert broker.fill.calls == []
+
+
+def test_a_passkey_for_the_tabs_site_asks_for_approval(broker: Broker) -> None:
+    broker.vault.found = _with_passkey("example.com")
+
+    async def scenario() -> None:
+        await broker.pending()
+
+    broker.run(scenario)
     assert broker.fill.calls == []
 
 
