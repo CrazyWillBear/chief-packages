@@ -34,6 +34,7 @@ ALWAYS_SECONDS = 60 * 86400
 ENROLL_SECONDS = 900
 PRUNE_SECONDS = 1800  # after creation, a request record is dropped
 PASSKEY, PIN = "passkey", "pin"
+FILL, CREATE, ROTATE = "fill_login", "create_login", "rotate"
 PIN_FILE = "pin.json"
 PIN_ITERATIONS = 600_000
 PIN_MAX_MISSES = 5  # in a row; then locked until a new PIN is set
@@ -73,6 +74,11 @@ def _pin_hash(pin: str, salt: bytes, iterations: int) -> bytes:
     return hashlib.pbkdf2_hmac("sha256", pin.encode(), salt, iterations)
 
 
+def grant_key(item_id: str, action: str) -> str:
+    """What an "always" is kept under: it covers one action on one item."""
+    return item_id if action == FILL else f"{action}:{item_id}"
+
+
 @dataclass(frozen=True)
 class Request:
     id: str
@@ -85,6 +91,7 @@ class Request:
     state: str  # pending, approved or used
     choice: str | None
     approved_at: float | None
+    username: str | None = None
 
 
 @dataclass(frozen=True)
@@ -201,7 +208,8 @@ class Approvals:
         item: str,
         site: str,
         session: str,
-        action: str = "fill_login",
+        action: str = FILL,
+        username: str | None = None,
     ) -> str:
         state = self._load()
         request_id = secrets.token_urlsafe(18)
@@ -215,6 +223,7 @@ class Approvals:
             "state": "pending",
             "choice": None,
             "approved_at": None,
+            "username": username,
         }
         self._save(state)
         self.audit(
@@ -274,7 +283,8 @@ class Approvals:
         now = self._clock()
         record.update(state="approved", choice=choice, approved_at=now)
         if choice == ALWAYS:
-            state["standing"][record["item_id"]] = {
+            state["standing"][grant_key(record["item_id"], record["action"])] = {
+                "action": record["action"],
                 "item": record["item"],
                 "site": record["site"],
                 "approved": now,
@@ -293,37 +303,38 @@ class Approvals:
     def _standing(self, entry: dict[str, Any]) -> bool:
         return bool(self._clock() - entry["approved"] < ALWAYS_SECONDS)
 
-    def standing(self, item_id: str) -> bool:
-        entry = self._load()["standing"].get(item_id)
+    def standing(self, item_id: str, action: str = FILL) -> bool:
+        entry = self._load()["standing"].get(grant_key(item_id, action))
         return entry is not None and self._standing(entry)
 
-    def use_standing(self, item_id: str) -> None:
+    def use_standing(self, item_id: str, action: str = FILL) -> None:
         state = self._load()
-        state["standing"][item_id]["last_used"] = self._clock()
+        state["standing"][grant_key(item_id, action)]["last_used"] = self._clock()
         self._save(state)
 
     def list_standing(self) -> list[dict[str, Any]]:
+        """Live grants; ``item_id`` is the grant's key, which revokes it."""
         return [
-            {"item_id": item_id, **entry}
-            for item_id, entry in self._load()["standing"].items()
+            {"item_id": key, "action": FILL, **entry}
+            for key, entry in self._load()["standing"].items()
             if self._standing(entry)
         ]
 
-    def revoke(self, item_id: str) -> bool:
+    def revoke(self, key: str) -> bool:
         state = self._load()
-        entry = state["standing"].pop(item_id, None)
+        entry = state["standing"].pop(key, None)
         if entry is None:
             return False
         state["requests"] = {  # an "always" not yet used goes with the grant
-            key: r
-            for key, r in state["requests"].items()
-            if (r["item_id"], r["choice"]) != (item_id, ALWAYS)
+            request_id: r
+            for request_id, r in state["requests"].items()
+            if (grant_key(r["item_id"], r["action"]), r["choice"]) != (key, ALWAYS)
         }
         self._save(state)
         self.audit(
             "revoked",
             item=entry["item"],
-            item_id=item_id,
+            item_id=key,
             site=entry["site"],
             session=None,
             approval=ALWAYS,

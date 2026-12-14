@@ -363,3 +363,55 @@ def test_set_pin_asks_twice_and_prints_no_pin(
     assert (directory / "pin.json").exists() == matched
     out = capsys.readouterr()
     assert "12345" not in out.out + out.err
+
+
+@pytest.mark.parametrize(
+    "granted,other",
+    [
+        (bw_approvals.FILL, bw_approvals.ROTATE),
+        (bw_approvals.ROTATE, bw_approvals.FILL),
+    ],
+)
+def test_an_always_covers_only_its_own_action(
+    approvals: bw_approvals.Approvals, granted: str, other: str
+) -> None:
+    request_id = approvals.request(
+        "id-1", "Example", "https://example.com", "s1", granted
+    )
+    approvals.approve(request_id, bw_approvals.ALWAYS)
+    assert approvals.standing("id-1", granted)
+    assert not approvals.standing("id-1", other)
+
+
+def test_standing_approvals_are_listed_and_revoked_per_action(
+    approvals: bw_approvals.Approvals,
+) -> None:
+    approvals.approve(_request(approvals), bw_approvals.ALWAYS)
+    rotate = approvals.request(
+        "id-1", "Example", "https://example.com", "s1", bw_approvals.ROTATE
+    )
+    approvals.approve(rotate, bw_approvals.ALWAYS)
+    assert [(e["item_id"], e["action"]) for e in approvals.list_standing()] == [
+        ("id-1", bw_approvals.FILL),
+        ("rotate:id-1", bw_approvals.ROTATE),
+    ]
+    assert approvals.revoke("rotate:id-1")
+    assert approvals.standing("id-1")
+    assert not approvals.standing("id-1", bw_approvals.ROTATE)
+    assert approvals.get(rotate) is None  # its unused "always" went too
+
+
+def test_a_create_request_keeps_the_username(
+    approvals: bw_approvals.Approvals,
+) -> None:
+    request_id = approvals.request(
+        "https://example.com",
+        "Example",
+        "https://example.com",
+        "s1",
+        bw_approvals.CREATE,
+        username="bob@example.com",
+    )
+    request = approvals.get(request_id)
+    assert request is not None
+    assert request.username == "bob@example.com"
