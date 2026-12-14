@@ -246,7 +246,9 @@ def _config() -> dict[str, Any]:
 
 def _wire(config: dict[str, Any]) -> dict[str, Any]:
     lay = bw_install.layout("linux")
-    return bw_install.wire(config, Path("/repo"), Path("/repo/.venv/bin/python"), lay)
+    python = Path("/repo/.venv/bin/python")
+    out: dict[str, Any] = bw_install.wire(config, Path("/repo"), python, lay)
+    return out
 
 
 def test_wire_adds_the_server_gate_and_tab_socket() -> None:
