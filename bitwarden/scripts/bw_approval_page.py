@@ -1,9 +1,10 @@
 """The owner's phone page: enrol a passkey, approve a fill, revoke "always".
 
-Served by the broker on 127.0.0.1 and reached through ``tailscale serve
---set-path /bitwarden``, so routes answer with and without that prefix. A link
-alone approves nothing: it takes an assertion from an enrolled passkey over a
-single-use challenge made for that request and that choice.
+With an https URL the broker serves it on 127.0.0.1, reached through ``tailscale
+serve --set-path /bitwarden``, so routes answer with and without that prefix. A
+link alone approves nothing: it takes an assertion from an enrolled passkey over
+a single-use challenge made for that request and that choice. With a plain http
+LAN URL there is no passkey: it takes the owner's PIN, which is weaker.
 """
 
 from __future__ import annotations
@@ -15,7 +16,17 @@ from datetime import UTC, datetime
 from html import escape
 from typing import Any
 
-from bw_approvals import ALWAYS, ONCE, ApprovalError, Approvals, Passkey
+from bw_approvals import (
+    ALWAYS,
+    LOCKED,
+    ONCE,
+    PASSKEY,
+    PIN,
+    ApprovalError,
+    Approvals,
+    Passkey,
+    PinLocked,
+)
 from starlette.applications import Starlette
 from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException
@@ -90,6 +101,12 @@ window.bwAssert = async (choice) => {
 };
 window.bwApprove = async (choice) =>
   post(location.pathname, { choice, credential: await window.bwAssert(choice) });
+window.bwApprovePin = async (choice) => {
+  const el = document.getElementById("pin");
+  const pin = el.value;
+  el.value = "";
+  return post(location.pathname, { choice, pin });
+};
 window.bwRevoke = async (button) => {
   await post(location.pathname + "/revoke", { item_id: button.dataset.item });
   location.reload();
@@ -157,7 +174,7 @@ class _LockedDown:
         await self.app(scope, receive, add)
 
 
-def build_app(approvals: Approvals) -> Starlette:
+def build_app(approvals: Approvals, mode: str = PASSKEY) -> Starlette:
     enrolling: dict[str, bytes] = {}  # enrolment token -> its challenge
 
     async def approve_page(request: Request) -> Response:
@@ -173,12 +190,22 @@ def build_app(approvals: Approvals) -> Starlette:
                 ("Action", ACTIONS.get(found.action, found.action)),
             )
         )
+        send, entry = "bwApprove", ""
+        if mode == PIN:
+            if approvals.pin_locked():
+                return _html("Approve a login?", f"{rows}<p>{LOCKED}</p>")
+            send = "bwApprovePin"
+            entry = (
+                "<p>Approved with a PIN, which is weaker than a passkey.</p>"
+                "<p><input id=pin type=password inputmode=numeric autocomplete=off>"
+                "</p>"
+            )
         buttons = "".join(
-            f"<button onclick=\"act(() => bwApprove('{choice}'), 'Approved.')\">"
+            f"<button onclick=\"act(() => {send}('{choice}'), 'Approved.')\">"
             f"{label}</button>"
             for choice, label in ((ONCE, "Once"), (ALWAYS, "Always (60 days)"))
         )
-        return _html("Approve a login?", rows + buttons)
+        return _html("Approve a login?", rows + entry + buttons)
 
     async def approve_options(request: Request) -> Response:
         body = await _body(request, approvals.origin)
@@ -224,6 +251,26 @@ def build_app(approvals: Approvals) -> Starlette:
         except Exception as exc:  # whatever is wrong with it, it approves nothing
             logger.warning("approval refused: %s", type(exc).__name__)
             raise HTTPException(403, "refused") from None
+        return JSONResponse({"ok": True})
+
+    async def approve_pin(request: Request) -> Response:
+        body = await _body(request, approvals.origin)
+        request_id = request.path_params["id"]
+        choice, pin = body.get("choice"), body.get("pin")
+        if choice not in (ONCE, ALWAYS):
+            raise HTTPException(400, "unknown choice")
+        if not isinstance(pin, str):
+            raise HTTPException(400, "no PIN")
+        found = approvals.get(request_id)
+        if found is None or found.state != "pending":  # before any try is spent
+            raise HTTPException(403, "refused")
+        try:
+            approvals.check_pin(pin)
+            approvals.approve(request_id, choice)
+        except ApprovalError as exc:
+            logger.warning("approval refused: %s", type(exc).__name__)
+            status = 423 if isinstance(exc, PinLocked) else 403
+            raise HTTPException(status, str(exc)) from None
         return JSONResponse({"ok": True})
 
     def open_token(request: Request) -> str:
@@ -303,14 +350,19 @@ def build_app(approvals: Approvals) -> Starlette:
 
     handlers: list[tuple[str, str, Callable[[Request], Awaitable[Response]]]] = [
         ("GET", "/approve/{id}", approve_page),
-        ("POST", "/approve/{id}/options", approve_options),
-        ("POST", "/approve/{id}", approve),
-        ("GET", "/enroll/{token}", enroll_page),
-        ("POST", "/enroll/{token}/options", enroll_options),
-        ("POST", "/enroll/{token}", enroll),
         ("GET", "/approvals", standing_page),
         ("POST", "/approvals/revoke", revoke),
     ]
+    if mode == PIN:
+        handlers.append(("POST", "/approve/{id}", approve_pin))
+    else:
+        handlers += [
+            ("POST", "/approve/{id}/options", approve_options),
+            ("POST", "/approve/{id}", approve),
+            ("GET", "/enroll/{token}", enroll_page),
+            ("POST", "/enroll/{token}/options", enroll_options),
+            ("POST", "/enroll/{token}", enroll),
+        ]
     routes = [
         Route(prefix + path, handler, methods=[method])
         for prefix in ("", "/bitwarden")
