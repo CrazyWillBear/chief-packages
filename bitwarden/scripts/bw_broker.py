@@ -3,8 +3,10 @@
 
 It runs as its own user and answers one request per connection on a unix
 socket. The kernel says who is calling; anyone but ``--allowed-uid`` is refused
-before a byte of their request is read. A fill needs the owner's passkey approval
-(``bw_approvals``), given on the page served on ``127.0.0.1:--approval-port``.
+before a byte of their request is read. A fill, or a run with a secret, needs the
+owner's passkey approval (``bw_approvals``), given on the page served on
+``127.0.0.1:--approval-port``. An approved run's value goes back to the relay,
+which starts the command as chief.
 Fills drive Chrome with playwright's CDP client, so ``playwright/scripts`` must
 be importable, with ``httpx`` and ``websockets``; the page needs ``starlette``,
 ``uvicorn`` and ``webauthn``.
@@ -32,7 +34,7 @@ import cdp_client
 import httpx
 import tab_lookup
 import uvicorn
-from bw_approvals import ALWAYS, ApprovalError, Approvals
+from bw_approvals import ALWAYS, RUN, ApprovalError, Approvals
 from bw_match import origin
 from bw_peer import peer_uid
 from bw_protocol import MAX_REQUEST_BYTES, BadRequest, encode, read_request
@@ -40,6 +42,7 @@ from bw_vault import (
     BwVault,
     ItemProblem,
     Login,
+    Secret,
     VaultUnavailable,
     load_credentials,
 )
@@ -52,7 +55,7 @@ UNREACHABLE = (
     "window; try again later"
 )
 BAD_REQUEST = "error: bad request: {reason}"
-RATE_LIMITED = "error: rate limited: at most {n} fills per hour"
+RATE_LIMITED = "error: rate limited: at most {n} fills and runs per hour"
 NO_FILL = "error: filling is not set up on this broker"
 FILL_FAILED = "error: the fill failed"
 FILL_TIMED_OUT = "error: the fill timed out"
@@ -75,6 +78,8 @@ class Vault(Protocol):
     async def list_items(self) -> list[dict[str, Any]]: ...
 
     async def login(self, name: str) -> Login: ...
+
+    async def secret(self, name: str, field_name: str | None) -> Secret: ...
 
 
 class Syncable(Protocol):
@@ -195,6 +200,55 @@ async def _fill_login(
     return _pending(request_id, approvals)
 
 
+def _run_reply(
+    secret: Secret,
+    var: str,
+    command: str,
+    session: str,
+    approval: str,
+    approvals: Approvals,
+) -> dict[str, Any]:
+    """Hand the relay the approved run. The one reply that carries a secret."""
+    approvals.audit(
+        "run",
+        item=secret.name,
+        item_id=secret.item_id,
+        site="",
+        session=session,
+        approval=approval,
+    )
+    return {
+        "ok": True,
+        "status": "run",
+        "var": var,
+        "command": command,
+        "value": secret.value,
+    }
+
+
+async def _run_with_secret(
+    request: dict[str, str], vault: Vault, approvals: Approvals
+) -> dict[str, Any]:
+    session, var, command = request["session"], request["var"], request["command"]
+    secret = await vault.secret(request["item"], request.get("field"))
+    if not secret.item_id:
+        return _error(NO_ID)
+    if approvals.standing(secret.item_id, RUN):
+        approvals.use_standing(secret.item_id, RUN)
+        return _run_reply(secret, var, command, session, ALWAYS, approvals)
+    request_id = approvals.request(
+        secret.item_id,
+        secret.name,
+        "",
+        session,
+        action=RUN,
+        var=var,
+        command=command,
+        field=request.get("field", ""),
+    )
+    return _pending(request_id, approvals)
+
+
 async def _status(
     request: dict[str, str],
     vault: Vault,
@@ -202,11 +256,20 @@ async def _status(
     site: Site,
     approvals: Approvals,
 ) -> dict[str, Any]:
-    """Where an approved fill runs."""
+    """Where an approved fill or run happens."""
     request_id, session = request["id"], request["session"]
     if approvals.status(request_id, session) == "pending":
         return _pending(request_id, approvals)
     approved = approvals.claim(request_id, session)  # spent, whatever happens next
+    choice = str(approved.choice)
+    if approved.action == RUN:
+        secret = await vault.secret(approved.item, approved.field or None)
+        if secret.item_id != approved.item_id:
+            return _error(ITEM_CHANGED)
+        if choice == ALWAYS and approvals.standing(secret.item_id, RUN):
+            approvals.use_standing(secret.item_id, RUN)
+        var, command = approved.var, approved.command  # what the owner saw
+        return _run_reply(secret, var, command, session, choice, approvals)
     login = await vault.login(approved.item)
     if login.item_id != approved.item_id:
         return _error(ITEM_CHANGED)
@@ -215,7 +278,6 @@ async def _status(
     url = await _locate(session, login, site)
     if not isinstance(url, str):
         return url
-    choice = str(approved.choice)
     if choice == ALWAYS and approvals.standing(login.item_id):
         approvals.use_standing(login.item_id)
     return await _run_fill(login, session, url, choice, approvals, fill)
@@ -253,6 +315,8 @@ async def _answer(
             return await _guarded(_status(request, vault, fill, site, approvals))
         if not limit.take():  # before the vault is touched
             return _error(RATE_LIMITED.format(n=limit.per_hour))
+        if request["op"] == "vault_run_with_secret":
+            return await _guarded(_run_with_secret(request, vault, approvals))
         return await _guarded(_fill_login(request, vault, fill, site, approvals))
     except BadRequest as exc:
         return _error(BAD_REQUEST.format(reason=exc))

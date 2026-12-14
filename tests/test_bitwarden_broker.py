@@ -44,6 +44,15 @@ class FakeVault:
         self.problem = problem
         self.calls = 0
         self.found = LOGIN
+        self.hidden = {"pin": "field-SECRET"}
+        self.secrets_asked: list[tuple[str, str | None]] = []
+
+    async def secret(self, name: str, field_name: str | None) -> Any:
+        self.secrets_asked.append((name, field_name))
+        if field_name is not None and field_name not in self.hidden:
+            raise bw_vault.ItemProblem(f"no hidden field {field_name!r}")
+        value = "pw-SECRET" if field_name is None else self.hidden[field_name]
+        return bw_vault.Secret(name, self.found.item_id, value)
 
     async def login(self, name: str) -> Any:
         self.calls += 1
@@ -689,3 +698,152 @@ def test_filling_without_approvals_refuses_to_start(
         bw_broker.main([*required, "--tab-socket", "/nowhere", *flags])
     assert stopped.value.code == 2
     assert "--approval" in capsys.readouterr().err
+
+
+def _run_of(**change: str) -> bytes:
+    request = {
+        "op": "vault_run_with_secret",
+        "item": "Example",
+        "var": "TOKEN",
+        "command": "echo hi",
+        "session": "s1",
+        **change,
+    }
+    return json.dumps(request).encode() + b"\n"
+
+
+def _ran(value: str = "pw-SECRET") -> dict[str, Any]:
+    return {
+        "ok": True,
+        "status": "run",
+        "var": "TOKEN",
+        "command": "echo hi",
+        "value": value,
+    }
+
+
+def test_an_unapproved_run_is_pending_and_hands_out_nothing(broker: Broker) -> None:
+    async def scenario() -> None:
+        reply = await broker.ask(_run_of(field="pin"))
+        request_id = reply["id"]
+        assert reply == {
+            "ok": True,
+            "status": "pending",
+            "id": request_id,
+            "link": f"{APPROVAL_URL}/approve/{request_id}",
+        }
+        assert await broker.ask(_status_of(request_id)) == reply
+        found = broker.approvals.get(request_id)
+        assert (found.action, found.var, found.command, found.field) == (
+            bw_approvals.RUN,
+            "TOKEN",
+            "echo hi",
+            "pin",
+        )
+
+    broker.run(scenario)
+    assert [line["event"] for line in broker.audit()] == ["requested"]
+
+
+def test_a_run_approved_once_is_handed_out_once(
+    broker: Broker, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def scenario() -> None:
+        request_id = (await broker.ask(_run_of()))["id"]
+        broker.approvals.approve(request_id, bw_approvals.ONCE)
+        assert await broker.ask(_status_of(request_id)) == _ran()
+        again = await broker.ask(_status_of(request_id))
+        assert again == {"ok": False, "error": f"error: {bw_approvals.USED}"}
+        assert (await broker.ask(_run_of()))["status"] == "pending"
+
+    with caplog.at_level(logging.DEBUG):
+        broker.run(scenario)
+    assert [(line["event"], line["approval"]) for line in broker.audit()] == [
+        ("requested", None),
+        ("approved", "once"),
+        ("run", "once"),
+        ("requested", None),
+    ]
+    assert "SECRET" not in (broker.directory / "audit.jsonl").read_text()
+    assert "SECRET" not in caplog.text
+
+
+def test_a_standing_run_grant_runs_at_once(broker: Broker) -> None:
+    async def scenario() -> None:
+        request_id = (await broker.ask(_run_of()))["id"]
+        broker.approvals.approve(request_id, bw_approvals.ALWAYS)
+        assert await broker.ask(_status_of(request_id)) == _ran()
+        broker.clock.now += 5
+        assert await broker.ask(_run_of(field="pin")) == _ran("field-SECRET")
+        [entry] = broker.approvals.list_standing()
+        assert entry["last_used"] == broker.clock.now
+        await broker.pending()  # a run grant is no fill grant
+
+    broker.run(scenario)
+    assert broker.fill.calls == []
+
+
+def test_a_fill_grant_is_no_run_grant(socket_path: str, granted: Any) -> None:
+    replies: list[dict[str, Any]] = []
+
+    async def scenario() -> None:
+        replies.append(await asyncio.to_thread(_ask, socket_path, _run_of()))
+
+    _serve(
+        socket_path,
+        os.getuid(),
+        FakeVault(),
+        scenario,
+        FakeFill(),
+        None,
+        FakeSite(),
+        granted,
+    )
+    assert replies[0]["status"] == "pending"
+    assert "value" not in replies[0]
+
+
+def test_a_missing_field_is_an_error(broker: Broker) -> None:
+    async def scenario() -> None:
+        reply = await broker.ask(_run_of(field="nope"))
+        assert reply == {"ok": False, "error": "error: no hidden field 'nope'"}
+
+    broker.run(scenario)
+    assert broker.audit() == []
+
+
+def test_a_run_approval_does_not_follow_the_name_to_another_item(
+    broker: Broker,
+) -> None:
+    async def scenario() -> None:
+        request_id = (await broker.ask(_run_of()))["id"]
+        broker.approvals.approve(request_id, bw_approvals.ALWAYS)
+        broker.vault.found = dataclasses.replace(LOGIN, item_id="id-2")
+        reply = await broker.ask(_status_of(request_id))
+        assert reply == {"ok": False, "error": bw_broker.ITEM_CHANGED}
+        assert (await broker.ask(_run_of()))["status"] == "pending"
+
+    broker.run(scenario)
+
+
+def test_runs_are_rate_limited_before_the_vault(socket_path: str, granted: Any) -> None:
+    vault = FakeVault()
+    replies: list[dict[str, Any]] = []
+
+    async def scenario() -> None:
+        for _ in range(2):
+            replies.append(await asyncio.to_thread(_ask, socket_path, _run_of()))
+
+    limit = bw_broker.FillLimit(1)
+    _serve(
+        socket_path,
+        os.getuid(),
+        vault,
+        scenario,
+        FakeFill(),
+        limit,
+        FakeSite(),
+        granted,
+    )
+    assert replies[1] == {"ok": False, "error": bw_broker.RATE_LIMITED.format(n=1)}
+    assert len(vault.secrets_asked) == 1
