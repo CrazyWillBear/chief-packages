@@ -15,6 +15,7 @@ from typing import Any
 
 import bw_approvals
 import bw_broker
+import bw_fill
 import bw_match
 import bw_relay
 import bw_vault
@@ -40,6 +41,19 @@ class FakeVault:
 
     async def login(self, name: str) -> Any:
         return LOGIN
+
+    async def set_password(self, item_id: str, password: str) -> str:
+        return "pw-SECRET"
+
+    async def create_login(
+        self, name: str, username: str, uri: str, password: str
+    ) -> Any:
+        return dataclasses.replace(LOGIN, name=name, password=password)
+
+
+class FailingWrite:
+    async def __call__(self, session: str, login: Any, old: str | None) -> None:
+        raise bw_fill.FillError("x")
 
 
 class FakeFill:
@@ -91,7 +105,13 @@ def test_the_tools() -> None:
         async with create_connected_server_and_client_session(server) as client:
             return [t.name for t in (await client.list_tools()).tools]
 
-    assert asyncio.run(go()) == ["vault_list", "vault_fill_login", "vault_status"]
+    assert asyncio.run(go()) == [
+        "vault_list",
+        "vault_fill_login",
+        "vault_create_login",
+        "vault_rotate",
+        "vault_status",
+    ]
 
 
 def test_vault_list_round_trips(socket_path: str) -> None:
@@ -157,10 +177,17 @@ def _tool(
     meta: dict[str, Any] | None,
     name: str = "vault_fill_login",
     arguments: dict[str, Any] | None = None,
+    write: Any = None,
 ) -> types.CallToolResult:
     async def go() -> types.CallToolResult:
         broker = await bw_broker.serve(
-            path, os.getuid(), FakeVault(), fill, site=_site, approvals=approvals
+            path,
+            os.getuid(),
+            FakeVault(),
+            fill,
+            site=_site,
+            approvals=approvals,
+            write=write,
         )
         try:
             server = bw_relay.build_server(path)
@@ -206,7 +233,10 @@ def test_a_pending_fill_says_where_to_approve_it(
 
 
 @pytest.mark.parametrize("meta", [None, {"chief/thread": ""}])
-@pytest.mark.parametrize("name", ["vault_fill_login", "vault_status"])
+@pytest.mark.parametrize(
+    "name",
+    ["vault_fill_login", "vault_create_login", "vault_rotate", "vault_status"],
+)
 def test_a_call_without_a_session_is_refused(
     socket_path: str, approvals: Any, meta: dict[str, Any] | None, name: str
 ) -> None:
@@ -216,3 +246,36 @@ def test_a_call_without_a_session_is_refused(
     assert result.isError
     assert "session" in _text(result)
     assert fill.calls == []
+
+
+def test_a_pending_create_sends_the_username(socket_path: str, approvals: Any) -> None:
+    arguments = {"item": "New", "username": "bob@example.com"}
+    result = _tool(
+        socket_path,
+        FakeFill(),
+        approvals,
+        {"chief/thread": "s1"},
+        "vault_create_login",
+        arguments,
+        FailingWrite(),
+    )
+    assert not result.isError, _text(result)
+    request_id = _text(result).rpartition(" ")[2]
+    assert approvals.get(request_id).username == "bob@example.com"
+
+
+def test_a_half_done_rotate_is_an_error(socket_path: str, approvals: Any) -> None:
+    request_id = approvals.request(
+        "id-1", "Example", "https://example.com", "s1", bw_approvals.ROTATE
+    )
+    approvals.approve(request_id, bw_approvals.ALWAYS)
+    result = _tool(
+        socket_path,
+        FakeFill(),
+        approvals,
+        {"chief/thread": "s1"},
+        "vault_rotate",
+        write=FailingWrite(),
+    )
+    assert result.isError
+    assert _text(result).startswith("error: vault updated, site not changed")

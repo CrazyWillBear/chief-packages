@@ -3,7 +3,8 @@
 
 It holds no secrets and makes no decisions: each tool call is one request to the
 broker's socket (``BW_BROKER_SOCKET``), and the broker decides what comes back.
-A fill and its status also name the calling chief session (the ``chief/thread``
+A fill, a new login, a password change and their status also name the calling chief
+session (the ``chief/thread``
 request meta), so the broker can find its browser tab. stdout belongs to the MCP
 protocol.
 """
@@ -54,12 +55,65 @@ VAULT_FILL_LOGIN_TOOL = types.Tool(
         "required": ["item"],
     },
 )
+_APPROVAL = (
+    "Unless the owner has chosen 'always' for this it returns pending first, with "
+    "a link: send the owner that link, and once they approve call vault_status "
+    "with the id. Never returns a password. "
+)
+_HALF_DONE = (
+    "An error starting with 'vault updated, site not changed' must be passed on "
+    "to the owner, with its recovery steps."
+)
+VAULT_CREATE_LOGIN_TOOL = types.Tool(
+    name="vault_create_login",
+    description=(
+        "Sign up on the page open in this session's browser tab. The broker makes "
+        "a new password, saves a login for this site to the shared collection, "
+        "then fills the sign-up form and submits. Returns created, or an error. "
+        + _APPROVAL
+    ),
+    inputSchema={
+        "type": "object",
+        "properties": {
+            "item": {
+                "type": "string",
+                "description": "a name for the new item, not yet in vault_list",
+            },
+            "username": {
+                "type": "string",
+                "description": "the username or email address to sign up with",
+            },
+        },
+        "required": ["item", "username"],
+    },
+)
+VAULT_ROTATE_TOOL = types.Tool(
+    name="vault_rotate",
+    description=(
+        "Change a shared login's password on the change-password page open in this "
+        "session's browser tab. The broker makes a new password, saves it to the "
+        "vault first (the old one stays in the item's password history), then "
+        "fills the form and submits. Returns rotated, or an error. "
+        + _APPROVAL
+        + _HALF_DONE
+    ),
+    inputSchema={
+        "type": "object",
+        "properties": {
+            "item": {
+                "type": "string",
+                "description": "the item name as vault_list shows it",
+            }
+        },
+        "required": ["item"],
+    },
+)
 VAULT_STATUS_TOOL = types.Tool(
     name="vault_status",
     description=(
-        "Follow up a pending vault_fill_login. Once the owner has approved, this "
-        "fills the login into this session's current tab and returns what "
-        "vault_fill_login would. An approval can be used once."
+        "Follow up a pending vault_fill_login, vault_create_login or vault_rotate. "
+        "Once the owner has approved, this does it in this session's current tab "
+        "and returns what that tool would. An approval can be used once. " + _HALF_DONE
     ),
     inputSchema={
         "type": "object",
@@ -69,8 +123,13 @@ VAULT_STATUS_TOOL = types.Tool(
         "required": ["id"],
     },
 )
-# tool -> the argument it passes on, beside the calling session
-SESSION_TOOLS = {VAULT_FILL_LOGIN_TOOL.name: "item", VAULT_STATUS_TOOL.name: "id"}
+# tool -> the arguments it passes on, beside the calling session
+SESSION_TOOLS: dict[str, tuple[str, ...]] = {
+    VAULT_FILL_LOGIN_TOOL.name: ("item",),
+    VAULT_CREATE_LOGIN_TOOL.name: ("item", "username"),
+    VAULT_ROTATE_TOOL.name: ("item",),
+    VAULT_STATUS_TOOL.name: ("id",),
+}
 PENDING = (
     "pending: ask the owner to approve at {link}, then call vault_status with id {id}"
 )
@@ -127,7 +186,13 @@ def _result(text: str, is_error: bool = False) -> types.CallToolResult:
 
 def build_server(socket_path: str | None) -> Server[Any, Any]:
     server: Server[Any, Any] = Server("bitwarden")
-    tools = [VAULT_LIST_TOOL, VAULT_FILL_LOGIN_TOOL, VAULT_STATUS_TOOL]
+    tools = [
+        VAULT_LIST_TOOL,
+        VAULT_FILL_LOGIN_TOOL,
+        VAULT_CREATE_LOGIN_TOOL,
+        VAULT_ROTATE_TOOL,
+        VAULT_STATUS_TOOL,
+    ]
 
     def calling_thread() -> str | None:
         meta = server.request_context.meta
@@ -147,19 +212,20 @@ def build_server(socket_path: str | None) -> Server[Any, Any]:
         if socket_path is None:
             return _result(NO_SOCKET, is_error=True)
         request = {"op": name}
-        key = SESSION_TOOLS.get(name)
-        if key is not None:
+        keys = SESSION_TOOLS.get(name)
+        if keys is not None:
             thread = calling_thread()
             if thread is None:  # never guess whose tab to fill
                 return _result(NO_SESSION.format(name=name), is_error=True)
-            request[key] = str((arguments or {}).get(key, ""))
+            for key in keys:
+                request[key] = str((arguments or {}).get(key, ""))
             request["session"] = thread
         reply = await relay(socket_path, request)
         if reply.get("ok") is not True:
             return _result(str(reply.get("error", NO_ANSWER)), is_error=True)
         if reply.get("status") == "pending":
             return _result(PENDING.format(link=reply["link"], id=reply["id"]))
-        if key is not None:
+        if keys is not None:
             return _result(str(reply["status"]))
         return _result(json.dumps({"items": reply["items"]}))
 
