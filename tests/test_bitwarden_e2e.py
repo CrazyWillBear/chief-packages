@@ -22,7 +22,7 @@ import sys
 import tempfile
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -476,15 +476,18 @@ class Browser:
     tabs: Path
     port: int
     site: bitwarden_site.Site
+    sessions: tuple[str, ...] = ("s1",)  # the sessions the tab is shown to
 
     def url(self, page: str, host: str = "127.0.0.1") -> str:
         return f"http://{host}:{self.site.port}{page}"
 
     @contextlib.asynccontextmanager
     async def tab(self, url: str) -> AsyncIterator[str]:
-        """``url`` open in session s1's tab."""
+        """``url`` open in the tab of ``sessions``."""
         target = await cdp_client.create_tab(self.port, url)
-        listener = await tab_lookup.serve(self.tabs, {"s1": target}.get)
+        listener = await tab_lookup.serve(
+            self.tabs, dict.fromkeys(self.sessions, target).get
+        )
         try:
             yield target
         finally:
@@ -1002,9 +1005,11 @@ def test_redteam_another_session_cannot_use_an_approval(
     url = _test_site(redteam)
     link, request_id = _pending_fill(redteam, url, "E2E Test Site")
     _owner_approves(chrome_port, redteam_approving, link, "once")
+    both = replace(redteam, sessions=("s1", "s2"))  # s2 has the tab too
     other = {"chief/thread": "s2"}
-    is_error, text = redteam.fill(url, other, "vault_status", {"id": request_id})
+    is_error, text = both.fill(url, other, "vault_status", {"id": request_id})
     assert is_error, text
+    assert bw_approvals.UNKNOWN in text
     assert redteam.site.posts == []
 
 
@@ -1026,11 +1031,12 @@ def test_redteam_an_approval_does_not_follow_the_tab(
 ) -> None:
     link, request_id = _pending_fill(redteam, _test_site(redteam), "E2E Test Site")
     _owner_approves(chrome_port, redteam_approving, link, "once")
-    elsewhere = redteam.url("/login", "localhost")
+    elsewhere = redteam.url("/login", "inner.example.test")  # the item's own too
     is_error, text = redteam.fill(
         elsewhere, SESSION, "vault_status", {"id": request_id}
     )
     assert is_error, text
+    assert "but the fill was approved for" in text
     assert redteam.site.posts == []
 
 
