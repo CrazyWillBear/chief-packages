@@ -2,7 +2,8 @@
 
 Secrets travel to ``bw`` only in its environment, never in argv (``ps`` shows
 argv to other users), and nothing ``bw`` prints is ever logged or raised.
-Only :func:`summarize`'s allowlisted fields leave this module.
+Only :func:`summarize`'s allowlisted fields are listed; a password leaves this
+module only inside a :class:`Login`, for the broker's own fill.
 """
 
 from __future__ import annotations
@@ -16,12 +17,26 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from bw_match import ItemUri
+
 BW_TIMEOUT_SECONDS = 60
 LOGIN_TYPE = 1
 
 
 class VaultUnavailable(Exception):
     pass
+
+
+class ItemProblem(Exception):
+    """Why a login cannot be filled; safe to show chief."""
+
+
+@dataclass(frozen=True)
+class Login:
+    name: str
+    username: str | None
+    password: str = field(repr=False)
+    uris: tuple[ItemUri, ...]
 
 
 @dataclass(frozen=True)
@@ -62,6 +77,19 @@ def summarize(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
             }
         )
     return out
+
+
+def login_from_item(item: dict[str, Any]) -> Login:
+    name = str(item.get("name"))
+    login = item.get("login") or {}
+    if not login.get("password"):
+        raise ItemProblem(f"the login {name!r} has no password")
+    uris = tuple(
+        ItemUri(u["uri"], u.get("match"))
+        for u in login.get("uris") or []
+        if u.get("uri")
+    )
+    return Login(name, login.get("username") or None, login["password"], uris)
 
 
 async def run_bw(args: list[str], env: dict[str, str]) -> str:
@@ -176,12 +204,40 @@ class BwVault:
             await self.ensure_unlocked()
             await self._sync()
 
+    async def _items(self) -> list[dict[str, Any]]:
+        """Every item, never older than the sync window. Hold the lock."""
+        last = self._last_sync
+        if last is None or self._clock() - last > self._sync_seconds:
+            await self._sync()
+        items: list[dict[str, Any]] = _parse(await self._run("list", "items"), "list")
+        return items
+
     async def list_items(self) -> list[dict[str, Any]]:
         """The shared logins, never older than the sync window."""
         async with self._lock:
             await self.ensure_unlocked()
-            last = self._last_sync
-            if last is None or self._clock() - last > self._sync_seconds:
+            return summarize(await self._items())
+
+    async def login(self, name: str) -> Login:
+        """The one shared login called exactly ``name``."""
+
+        def named(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            return [
+                i
+                for i in items
+                if i.get("type") == LOGIN_TYPE and i.get("name") == name
+            ]
+
+        async with self._lock:
+            await self.ensure_unlocked()
+            found = named(await self._items())
+            if not found:  # it may have been shared since the last sync
                 await self._sync()
-            items = _parse(await self._run("list", "items"), "list")
-            return summarize(items)
+                found = named(await self._items())
+            if not found:
+                raise ItemProblem(f"no login named {name!r} is shared to chief")
+            if len(found) > 1:
+                raise ItemProblem(
+                    f"several logins are named {name!r}; ask the owner to rename one"
+                )
+            return login_from_item(found[0])
