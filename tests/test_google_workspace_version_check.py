@@ -274,17 +274,13 @@ def test_check_up_to_date_when_upstream_is_older(
     assert result.newer is False
 
 
-def test_check_http_error_fails_loud(
-    releases_endpoint: str, tmp_path: Path
-) -> None:
+def test_check_http_error_fails_loud(releases_endpoint: str, tmp_path: Path) -> None:
     _FixtureReleases.tag = "http-404"
     with pytest.raises(VersionCheckError, match="404"):
         check(_pin(tmp_path), endpoint=releases_endpoint)
 
 
-def test_check_bad_json_fails_loud(
-    releases_endpoint: str, tmp_path: Path
-) -> None:
+def test_check_bad_json_fails_loud(releases_endpoint: str, tmp_path: Path) -> None:
     _FixtureReleases.tag = "bad-json"
     with pytest.raises(VersionCheckError, match="non-JSON"):
         check(_pin(tmp_path), endpoint=releases_endpoint)
@@ -358,8 +354,13 @@ def test_main_check_subcommand_detects_newer(
 ) -> None:
     _FixtureReleases.tag = "v1.23.0"
     code = main(
-        ["check", "--pin", str(_pin(tmp_path)), "--releases-endpoint",
-         releases_endpoint]
+        [
+            "check",
+            "--pin",
+            str(_pin(tmp_path)),
+            "--releases-endpoint",
+            releases_endpoint,
+        ]
     )
     assert code == EXIT_NEWER
     assert "v1.23.0" in capsys.readouterr().out
@@ -370,8 +371,13 @@ def test_main_check_subcommand_up_to_date(
 ) -> None:
     _FixtureReleases.tag = "v1.22.0"
     code = main(
-        ["check", "--pin", str(_pin(tmp_path)), "--releases-endpoint",
-         releases_endpoint]
+        [
+            "check",
+            "--pin",
+            str(_pin(tmp_path)),
+            "--releases-endpoint",
+            releases_endpoint,
+        ]
     )
     assert code == EXIT_UP_TO_DATE
 
@@ -419,8 +425,13 @@ def test_main_non_numeric_tag_exits_error_not_up_to_date(
 ) -> None:
     _FixtureReleases.tag = "pwned"
     code = main(
-        ["check", "--pin", str(_pin(tmp_path)), "--releases-endpoint",
-         releases_endpoint]
+        [
+            "check",
+            "--pin",
+            str(_pin(tmp_path)),
+            "--releases-endpoint",
+            releases_endpoint,
+        ]
     )
     assert code == EXIT_ERROR  # NOT EXIT_UP_TO_DATE
     assert "no numeric" in capsys.readouterr().err

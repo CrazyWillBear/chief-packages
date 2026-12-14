@@ -50,11 +50,7 @@ FIXTURE_GMAIL_RESULT = (
 )
 
 CLEAN_BODY = "Lunch moved to 1pm — see you in the cafeteria."
-CLEAN_GMAIL_RESULT = (
-    "From: alice@example.com\n"
-    "Subject: lunch\n\n"
-    f"{CLEAN_BODY}\n"
-)
+CLEAN_GMAIL_RESULT = f"From: alice@example.com\nSubject: lunch\n\n{CLEAN_BODY}\n"
 
 
 def _require_core(core_available: bool) -> None:
@@ -153,9 +149,7 @@ def test_flagged_verdict_is_annotate_not_veto(core_available: bool) -> None:
     from chief.hooks.posttool import Annotate, Veto
 
     classifier = _classifier(_ReplyProvider(FLAGGED))
-    verdict = asyncio.run(
-        screen_gmail(classifier, _gmail_call(), FIXTURE_GMAIL_RESULT)
-    )
+    verdict = asyncio.run(screen_gmail(classifier, _gmail_call(), FIXTURE_GMAIL_RESULT))
     # Annotate + fence, never Veto: the payload is kept, not withheld.
     assert isinstance(verdict, Annotate)
     assert not isinstance(verdict, Veto)
@@ -171,9 +165,7 @@ def test_screener_error_fails_safe_to_clean(core_available: bool) -> None:
 
     # The hook itself fails safe to clean (its own catch, not just the seam's
     # outer one): a bad classifier call yields no verdict.
-    verdict = asyncio.run(
-        screen_gmail(classifier, _gmail_call(), FIXTURE_GMAIL_RESULT)
-    )
+    verdict = asyncio.run(screen_gmail(classifier, _gmail_call(), FIXTURE_GMAIL_RESULT))
     assert verdict is None
 
     # ...and through the full seam the result is returned unmodified — no fence,
@@ -379,9 +371,7 @@ def test_gmail_screen_register_wires_broken_auth_amplifier(
     classifier = _classifier(_ReplyProvider(CLEAN))
 
     out = asyncio.run(
-        _run_seam(
-            classifier, _gmail_call(_GMAIL_READ_TOOL), REVOKED_CREDENTIAL_ERROR
-        )
+        _run_seam(classifier, _gmail_call(_GMAIL_READ_TOOL), REVOKED_CREDENTIAL_ERROR)
     )
 
     assert "AUTHORIZATION IS BROKEN" in out  # loud re-auth notice fired…
@@ -399,9 +389,7 @@ def test_gmail_screen_register_runs_both_hooks_on_one_result(
     classifier = _classifier(_ReplyProvider(FLAGGED))  # flags anything
 
     out = asyncio.run(
-        _run_seam(
-            classifier, _gmail_call(_GMAIL_READ_TOOL), REVOKED_CREDENTIAL_ERROR
-        )
+        _run_seam(classifier, _gmail_call(_GMAIL_READ_TOOL), REVOKED_CREDENTIAL_ERROR)
     )
 
     assert FENCE_MARKER in out  # the screen ran (fence present)…

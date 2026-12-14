@@ -132,9 +132,7 @@ def releases_api_url(repo_url: str) -> str:
         )
     segments = [seg for seg in parts.path.split("/") if seg]
     if len(segments) < 2:
-        raise VersionCheckError(
-            f"upstream repo {repo_url!r} has no owner/repo path"
-        )
+        raise VersionCheckError(f"upstream repo {repo_url!r} has no owner/repo path")
     owner, repo = segments[0], segments[1]
     if repo.endswith(".git"):
         repo = repo[: -len(".git")]

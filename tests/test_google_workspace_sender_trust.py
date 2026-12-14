@@ -523,7 +523,7 @@ def test_strip_comments_honors_quoted_string() -> None:
     # trailing comment is still stripped (#13.2).
     assert _strip_comments('x="a(b)c" (real comment)') == 'x="a(b)c" '
     # A quoted '"' inside a comment does not start a quoted-string.
-    assert _strip_comments("keep (drop \" this) tail") == "keep  tail"
+    assert _strip_comments('keep (drop " this) tail') == "keep  tail"
     # Backslash-escaped quote inside a quoted-string stays inside the quote.
     assert _strip_comments('v="a\\"b(c)" z') == 'v="a\\"b(c)" z'
 
