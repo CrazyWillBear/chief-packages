@@ -37,6 +37,7 @@ class Login:
     username: str | None
     password: str = field(repr=False)
     uris: tuple[ItemUri, ...]
+    item_id: str = ""  # what an approval is tied to: a name can be reused
 
 
 @dataclass(frozen=True)
@@ -89,7 +90,13 @@ def login_from_item(item: dict[str, Any]) -> Login:
         for u in login.get("uris") or []
         if u.get("uri")
     )
-    return Login(name, login.get("username") or None, login["password"], uris)
+    return Login(
+        name,
+        login.get("username") or None,
+        login["password"],
+        uris,
+        str(item.get("id") or ""),
+    )
 
 
 async def run_bw(args: list[str], env: dict[str, str]) -> str:
