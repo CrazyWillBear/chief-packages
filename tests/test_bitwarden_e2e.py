@@ -30,10 +30,12 @@ import bw_approvals
 import bw_relay
 import cdp_client
 import httpx
+import passkey_spike
 import pytest
 import tab_lookup
 from bitwarden_passkey import Phone
 from conftest import repo_root
+from cryptography.hazmat.primitives.asymmetric import ec
 from mcp import types
 from mcp.shared.memory import create_connected_server_and_client_session
 
@@ -43,11 +45,21 @@ IMAGE = "vaultwarden/server:1.37.5"
 EMAIL = "e2e@example.com"
 PASSWORD = "e2e-master-password-SECRET"
 SITE_PASSWORD = "pw-SECRET-site"
-SECRETS = ("pw-SECRET-e2e", "notes-SECRET-e2e", "field-SECRET-e2e", SITE_PASSWORD)
+PASSKEY_KEY = ec.generate_private_key(ec.SECP256R1())
+PASSKEY = passkey_spike.bw_fido2_credential(PASSKEY_KEY, "localhost", b"alice", "alice")
+PASSKEY_URI = "http://localhost/"
+SECRETS = (
+    "pw-SECRET-e2e",
+    "notes-SECRET-e2e",
+    "field-SECRET-e2e",
+    SITE_PASSWORD,
+    PASSKEY["keyValue"],
+)
 SITE_URI = "http://127.0.0.1/"
 LOGIN_URIS = ["https://example.com", "https://login.example.com"]
 ITEMS = [  # in reverse name order
     {"name": "E2E Site", "sites": [SITE_URI], "username": "alice"},
+    {"name": "E2E Passkey", "sites": [PASSKEY_URI], "username": "alice"},
     {
         "name": "E2E Login",
         "sites": LOGIN_URIS,
@@ -74,6 +86,15 @@ SEED = [
             "username": "alice",
             "password": SITE_PASSWORD,
             "uris": [{"uri": SITE_URI}],
+        },
+    },
+    {
+        "type": 1,
+        "name": "E2E Passkey",
+        "login": {
+            "username": "alice",
+            "uris": [{"uri": PASSKEY_URI}],
+            "fido2Credentials": [PASSKEY],
         },
     },
     {"type": 1, "name": "E2E Bare", "login": {"username": "bare"}},
@@ -238,7 +259,7 @@ def strangers_broker(server: Server, workdir: Path) -> Iterator[str]:
 
 @pytest.fixture(scope="module")
 def site() -> Iterator[bitwarden_site.Site]:
-    site = bitwarden_site.Site(SITE_PASSWORD)
+    site = bitwarden_site.Site(SITE_PASSWORD, passkey=PASSKEY_KEY.public_key())
     yield site
     site.close()
 
@@ -453,6 +474,39 @@ def test_a_fill_without_a_session_is_refused(browser: Browser) -> None:
     assert is_error, text
     assert "session" in text
     assert browser.site.posts == []
+
+
+def test_a_passkey_login_waits_for_approval_then_signs_in(
+    browser: Browser, chrome_port: int, approving: Approving
+) -> None:
+    url = browser.url("/passkey", "localhost")
+    item = {"item": "E2E Passkey"}
+    is_error, text = browser.fill(url, SESSION, arguments=item)
+    assert not is_error, text
+    assert text.startswith("pending: "), text
+    link = text.partition("approve at ")[2].partition(",")[0]
+    request_id = text.rpartition(" ")[2]
+    assert browser.site.passkey_logins == 0
+
+    _owner_approves_always(chrome_port, approving, link)
+    done = browser.fill(url, SESSION, "vault_status", {"id": request_id})
+    assert done == (False, "logged_in")
+    assert browser.site.passkey_logins == 1
+    assert browser.posted_passwords() == []
+
+    audit = (approving.directory / "audit.jsonl").read_text()
+    assert "E2E Passkey" in audit
+    assert not any(secret in audit for secret in (*SECRETS, PASSWORD))
+
+
+def test_a_passkey_login_on_another_origin_is_refused(browser: Browser) -> None:
+    before = browser.site.passkey_logins
+    is_error, text = browser.fill(
+        browser.url("/passkey"), SESSION, arguments={"item": "E2E Passkey"}
+    )
+    assert is_error, text
+    assert "not one of the item's sites" in text
+    assert browser.site.passkey_logins == before
 
 
 def test_stale_copy_is_not_served_when_the_server_is_down(
