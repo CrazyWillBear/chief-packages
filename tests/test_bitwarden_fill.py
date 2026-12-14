@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from collections.abc import Iterator
 from typing import Any
 
@@ -62,6 +63,29 @@ def test_a_page_that_changes_before_a_field_is_filled_gets_nothing(then: str) ->
     page = NavigatingPage("https://example.com/", then)
     with pytest.raises(bw_fill.FillError, match="the page changed"):
         asyncio.run(bw_fill.fill_login(page, _login("https://example.com")))
+    assert "Input.insertText" not in page.sent
+
+
+@pytest.mark.parametrize(
+    "start,then,refusal",
+    [
+        ("https://other.test/", "https://other.test/", "approved for"),
+        ("https://example.com/", "https://other.test/", "the page changed"),
+    ],
+    ids=["moved-before", "moved-during"],
+)
+def test_an_approved_fill_types_nothing_off_the_approved_site(
+    start: str, then: str, refusal: str
+) -> None:
+    both = ("https://example.com", "https://other.test")
+    login = dataclasses.replace(
+        _login(both[0]),
+        uris=tuple(bw_match.ItemUri(uri) for uri in both),
+        approved_site="https://example.com",
+    )
+    page = NavigatingPage(start, then)
+    with pytest.raises(bw_fill.FillError, match=refusal):
+        asyncio.run(bw_fill.fill_login(page, login))
     assert "Input.insertText" not in page.sent
 
 

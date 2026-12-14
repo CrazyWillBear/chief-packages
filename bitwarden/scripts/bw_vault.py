@@ -38,6 +38,7 @@ class Login:
     password: str = field(repr=False)
     uris: tuple[ItemUri, ...]
     item_id: str = ""  # what an approval is tied to: a name can be reused
+    approved_site: str = ""  # origin the owner approved; the only top page to fill
 
 
 @dataclass(frozen=True)

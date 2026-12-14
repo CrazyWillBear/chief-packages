@@ -504,7 +504,8 @@ def test_approved_once_is_filled_by_vault_status_once(broker: Broker) -> None:
         await broker.pending()  # "once" grants nothing further
 
     broker.run(scenario)
-    assert broker.fill.calls == [("s1", LOGIN)]
+    pinned = dataclasses.replace(LOGIN, approved_site="https://example.com")
+    assert broker.fill.calls == [("s1", pinned)]
 
 
 def test_always_needs_no_prompt_until_it_lapses_or_is_revoked(
@@ -552,6 +553,28 @@ def test_the_site_is_checked_again_when_the_approval_is_used(
         assert "not one of the item's sites" in reply["error"]
         broker.site.url = "https://example.com/"
         assert (await broker.ask(_status_of(request_id)))["ok"] is False  # spent
+
+    broker.run(scenario)
+    assert broker.fill.calls == []
+
+
+@pytest.mark.parametrize("choice", [bw_approvals.ONCE, bw_approvals.ALWAYS])
+def test_an_approval_does_not_follow_the_tab_to_another_of_the_items_sites(
+    broker: Broker, choice: str
+) -> None:
+    other = bw_match.ItemUri("https://other.example.org")
+    broker.vault.found = dataclasses.replace(LOGIN, uris=(*LOGIN.uris, other))
+
+    async def scenario() -> None:
+        request_id = await broker.pending()
+        broker.approvals.approve(request_id, choice)
+        broker.site.url = "https://other.example.org/login"
+        reply = await broker.ask(_status_of(request_id))
+        assert reply == {
+            "ok": False,
+            "error": "error: this tab is on https://other.example.org, but the fill "
+            "was approved for https://example.com; ask again",
+        }
 
     broker.run(scenario)
     assert broker.fill.calls == []

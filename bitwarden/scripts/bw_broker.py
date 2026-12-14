@@ -21,6 +21,7 @@ import sys
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import urlsplit
@@ -209,6 +210,8 @@ async def _status(
     login = await vault.login(approved.item)
     if login.item_id != approved.item_id:
         return _error(ITEM_CHANGED)
+    # The owner saw one site: not another of the item's, then or during the fill.
+    login = replace(login, approved_site=approved.site)
     url = await _locate(session, login, site)
     if not isinstance(url, str):
         return url

@@ -1,7 +1,8 @@
 """Fill a login into a browser tab over CDP, and say how it went.
 
 The top page and the frame holding the field must both match the item, checked
-again before every field. Secrets go in with ``Input.insertText``: never into a
+again before every field. A fill the owner approved for one site also keeps the
+top page on that site's origin. Secrets go in with ``Input.insertText``: never into a
 script's source, a log line, an exception or a reply.
 """
 
@@ -173,11 +174,20 @@ async def _world(page: Page, frame: Frame) -> int | None:
     return int(made["executionContextId"])
 
 
+def _on_approved_site(login: Login, url: str) -> bool:
+    return not login.approved_site or origin(url) == login.approved_site
+
+
 def check_site(login: Login, url: str) -> None:
-    """Refuse a top page that is not one of the item's sites."""
+    """Refuse a top page the item, or the owner's approval, does not allow."""
     if not item_allows(login.uris, url):
         raise FillError(
             f"this tab is on {origin(url)}, which is not one of the item's sites"
+        )
+    if not _on_approved_site(login, url):
+        raise FillError(
+            f"this tab is on {origin(url)}, but the fill was approved for "
+            f"{login.approved_site}; ask again"
         )
 
 
@@ -226,6 +236,7 @@ async def _recheck(page: Page, scan: Scan, login: Login) -> None:
         now is None
         or now.loader_id != scan.frame.loader_id
         or not item_allows(login.uris, found[0].url)
+        or not _on_approved_site(login, found[0].url)
         or not item_allows(login.uris, now.url)
     ):
         raise FillError(CHANGED)

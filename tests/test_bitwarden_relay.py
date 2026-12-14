@@ -4,6 +4,7 @@ broker socket (only the vault behind it is fake)."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import os
 import shutil
@@ -200,7 +201,8 @@ def test_a_pending_fill_says_where_to_approve_it(
     done = _tool(socket_path, fill, approvals, meta, "vault_status", arguments)
     assert not done.isError, _text(done)
     assert _text(done) == "logged_in"
-    assert fill.calls == [("s1", LOGIN)]
+    pinned = dataclasses.replace(LOGIN, approved_site="https://example.com")
+    assert fill.calls == [("s1", pinned)]
 
 
 @pytest.mark.parametrize("meta", [None, {"chief/thread": ""}])
