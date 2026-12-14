@@ -92,7 +92,13 @@ def login_complete(
 def build_server(env: Mapping[str, str] | None = None):  # type: ignore[no-untyped-def]
     """The FastMCP server; settings are read at call time so a bad env reports
     through the tool, not as a dead server."""
-    from mcp.server.fastmcp import FastMCP
+    # Standalone fastmcp first: the pinned upstream depends on it, and from
+    # mcp 2.x on mcp.server.fastmcp no longer exists. The old path is the
+    # fallback for a venv that only has mcp 1.x.
+    try:
+        from fastmcp import FastMCP
+    except ImportError:
+        from mcp.server.fastmcp import FastMCP
 
     source = os.environ if env is None else env
     server = FastMCP("google-workspace-login")

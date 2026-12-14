@@ -131,3 +131,28 @@ def _state(url: str) -> str:
     state = oc.extract_state(url)
     assert state
     return str(state)
+
+
+def test_build_server_uses_standalone_fastmcp_when_mcp_2_lacks_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The pinned upstream moved to mcp 2.x, where mcp.server.fastmcp is gone
+    # but the standalone fastmcp package (an upstream dependency) remains.
+    import sys
+    import types
+
+    made: list[str] = []
+
+    class FakeFastMCP:
+        def __init__(self, name: str) -> None:
+            made.append(name)
+
+        def tool(self):  # type: ignore[no-untyped-def]
+            return lambda fn: fn
+
+    standalone = types.ModuleType("fastmcp")
+    standalone.FastMCP = FakeFastMCP  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "fastmcp", standalone)
+    monkeypatch.setitem(sys.modules, "mcp.server.fastmcp", None)  # import fails
+    ls.build_server({})
+    assert made == ["google-workspace-login"]
