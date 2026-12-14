@@ -6,15 +6,27 @@ Everything runs against throwaway state: a local Vaultwarden container, a temp
 
 from __future__ import annotations
 
+import argparse
+import asyncio
 import base64
 import binascii
 import hashlib
 import hmac
 import json
 import os
+import secrets
+import socket
+import statistics
+import subprocess
+import sys
+import tempfile
+import threading
+import time
 import uuid
 from collections.abc import Mapping
 from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 
 from cryptography.exceptions import InvalidSignature
@@ -188,3 +200,350 @@ def make_register_payload(
             "encryptedPrivateKey": _enc_string(user_key, _pkcs8(rsa_key)),
         },
     }
+
+
+_VAULTWARDEN = "vaultwarden/server:latest"
+
+_PAGE = b"""<!doctype html><meta charset="utf-8"><title>passkey spike</title>
+<script>
+const dec = s => Uint8Array.from(
+  atob(s.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+const enc = b => btoa(String.fromCharCode(...new Uint8Array(b)))
+  .replace(/\\+/g, "-").replace(/\\//g, "_").replace(/=+$/, "");
+window.spikeLogin = async (challenge, credId) => {
+  const cred = await navigator.credentials.get({publicKey: {
+    challenge: dec(challenge), rpId: "localhost",
+    allowCredentials: [{type: "public-key", id: dec(credId)}],
+    userVerification: "preferred"}});
+  const r = cred.response;
+  return JSON.stringify({authenticatorData: enc(r.authenticatorData),
+    clientDataJSON: enc(r.clientDataJSON), signature: enc(r.signature)});
+};
+</script>
+"""
+
+
+class _PageHandler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(_PAGE)))
+        self.end_headers()
+        self.wfile.write(_PAGE)
+
+    def log_message(self, format: str, *args: Any) -> None:
+        pass
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _run(cmd: list[str], label: str, env: dict[str, str] | None = None) -> str:
+    """Run ``cmd``; name failures by ``label``, keeping argv (secrets) out."""
+    done = subprocess.run(
+        cmd, env=env, capture_output=True, text=True, timeout=300, check=False
+    )
+    if done.returncode != 0:
+        detail = (done.stderr or done.stdout).strip()[-800:]
+        raise RuntimeError(f"{label} exited {done.returncode}: {detail}")
+    return done.stdout.strip()
+
+
+async def _wait_for_http(url: str, timeout: float) -> None:
+    import httpx
+
+    deadline = time.monotonic() + timeout
+    async with httpx.AsyncClient(timeout=2) as client:
+        while True:
+            try:
+                (await client.get(url)).raise_for_status()
+                return
+            except httpx.HTTPError:
+                if time.monotonic() > deadline:
+                    raise
+                await asyncio.sleep(0.5)
+
+
+async def _one_login(
+    conn: Any,
+    fido2: Mapping[str, str],
+    public_key: ec.EllipticCurvePublicKey,
+    origin: str,
+) -> dict[str, Any]:
+    """Add the credential, sign one login, remove it; time the key's exposure."""
+    from cdp_client import CdpError
+
+    challenge = os.urandom(32)
+    credential = cdp_credential(fido2)
+    cred_id = b64url_encode(bw_credential_id_bytes(fido2["credentialId"]))
+    expression = f"spikeLogin({b64url_encode(challenge)!r}, {cred_id!r})"
+    result: dict[str, Any] = {"asserted": False}
+
+    start = time.perf_counter()
+    added = await conn.send(
+        "WebAuthn.addVirtualAuthenticator",
+        {
+            "options": {
+                "protocol": "ctap2",
+                "transport": "internal",
+                "hasResidentKey": True,
+                "hasUserVerification": True,
+                "isUserVerified": True,
+                "automaticPresenceSimulation": True,
+            }
+        },
+    )
+    handle = {"authenticatorId": added["authenticatorId"]}
+    try:
+        await conn.send("WebAuthn.addCredential", {**handle, "credential": credential})
+        held = await conn.send("WebAuthn.getCredentials", handle)
+        result["key_readable_during"] = any(
+            c.get("privateKey") == credential["privateKey"] for c in held["credentials"]
+        )
+        try:
+            evaluated = await asyncio.wait_for(
+                conn.send(
+                    "Runtime.evaluate",
+                    {
+                        "expression": expression,
+                        "awaitPromise": True,
+                        "userGesture": True,
+                        "returnByValue": True,
+                    },
+                ),
+                30,
+            )
+            if "exceptionDetails" in evaluated:
+                thrown = evaluated["exceptionDetails"].get("exception", {})
+                raise AssertionError(thrown.get("description", "page threw"))
+            reply = json.loads(evaluated["result"]["value"])
+            verify_assertion(
+                public_key,
+                b64url_decode(reply["authenticatorData"]),
+                b64url_decode(reply["clientDataJSON"]),
+                b64url_decode(reply["signature"]),
+                challenge=challenge,
+                origin=origin,
+                rp_id=fido2["rpId"],
+            )
+            result["asserted"] = True
+        except (AssertionError, TimeoutError) as exc:
+            result["error"] = f"{type(exc).__name__}: {exc}"
+    finally:
+        await conn.send("WebAuthn.removeVirtualAuthenticator", handle)
+    result["window_ms"] = round((time.perf_counter() - start) * 1000, 2)
+
+    try:
+        await conn.send("WebAuthn.getCredentials", handle)
+        result["reachable_after_remove"] = True
+    except CdpError as exc:
+        result["reachable_after_remove"] = False
+        result["after_remove_error"] = str(exc)
+    return result
+
+
+def _judge(report: dict[str, Any], iterations: int) -> str:
+    """The first failed check, or ``""`` when the mechanism held every time."""
+    runs = report["iterations"]
+    if not report.get("bw_exposes_key"):
+        return "bw_exposes_key: `bw get item` did not return the private key"
+    if len(runs) < iterations or not runs:
+        return "assertion: not every iteration ran"
+    for n, run in enumerate(runs, 1):
+        if not run["asserted"]:
+            return f"assertion: iteration {n}: {run.get('error', 'failed')}"
+    for n, run in enumerate(runs, 1):
+        if run["reachable_after_remove"]:
+            return f"removal: iteration {n}: still reachable after remove"
+    return ""
+
+
+async def run_spike(chrome: str, bw: list[str], iterations: int) -> dict[str, Any]:
+    """Run the whole spike against throwaway state and return the report."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "playwright/scripts"))
+    import httpx
+    from cdp_client import CdpConnection, _json, page_ws_url
+
+    report: dict[str, Any] = {"iterations": []}
+    suffix = secrets.token_hex(4)
+    container = f"bw-spike-{suffix}"
+    step = "setup"
+    browser: subprocess.Popen[bytes] | None = None
+    server: ThreadingHTTPServer | None = None
+    conn: CdpConnection | None = None
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        try:
+            step = "vaultwarden"
+            port = _free_port()
+            vault_url = f"http://localhost:{port}"
+            _run(
+                ["docker", "run", "-d", "--rm", "--name", container,
+                 "-p", f"127.0.0.1:{port}:80", "-e", "SIGNUPS_ALLOWED=true",
+                 "-e", f"DOMAIN={vault_url}", _VAULTWARDEN],
+                "docker run",
+            )  # fmt: skip
+            report["vaultwarden_image_digest"] = _run(
+                ["docker", "image", "inspect", _VAULTWARDEN,
+                 "--format", "{{index .RepoDigests 0}}"],
+                "docker image inspect",
+            )  # fmt: skip
+            await _wait_for_http(f"{vault_url}/alive", 60)
+
+            step = "register"
+            email = f"spike-{suffix}@example.test"
+            password = secrets.token_urlsafe(24)
+            async with httpx.AsyncClient(timeout=30) as client:
+                response = await client.post(
+                    f"{vault_url}/identity/accounts/register",
+                    json=make_register_payload(email, password),
+                )
+                if response.is_error:
+                    raise RuntimeError(
+                        f"HTTP {response.status_code}: {response.text[:500]}"
+                    )
+
+            step = "bw login"
+            env = {k: v for k, v in os.environ.items() if not k.startswith("BW_")}
+            env["BITWARDENCLI_APPDATA_DIR"] = str(Path(tmp) / "bw")
+
+            def bw_run(label: str, *args: str) -> str:
+                return _run([*bw, *args, "--nointeraction"], f"bw {label}", env)
+
+            report["bw_version"] = bw_run("--version", "--version")
+            bw_run("config server", "config", "server", vault_url)
+            session = bw_run("login", "login", email, password, "--raw")
+
+            step = "bw item"
+            page_port = _free_port()
+            origin = f"http://localhost:{page_port}"
+            key = ec.generate_private_key(ec.SECP256R1())
+            item = {
+                "type": 1,
+                "name": "passkey spike",
+                "login": {
+                    "username": email,
+                    "uris": [{"uri": origin}],
+                    "fido2Credentials": [
+                        bw_fido2_credential(key, "localhost", b"user-1", email)
+                    ],
+                },
+            }
+            encoded = b64_std(json.dumps(item).encode())
+            created = json.loads(
+                bw_run("create item", "create", "item", encoded, "--session", session)
+            )
+            got = json.loads(
+                bw_run("get item", "get", "item", created["id"], "--session", session)
+            )
+            report["bw_get_item"] = got
+            stored = (got.get("login") or {}).get("fido2Credentials") or []
+            report["bw_exposes_key"] = False
+            if not stored:
+                raise RuntimeError("`bw get item` returned no fido2Credentials")
+            fido2 = stored[0]
+            loaded = serialization.load_der_private_key(
+                b64url_decode(fido2["keyValue"]), password=None
+            )
+            report["bw_exposes_key"] = (
+                isinstance(loaded, ec.EllipticCurvePrivateKey)
+                and loaded.private_numbers() == key.private_numbers()
+            )
+            assert isinstance(loaded, ec.EllipticCurvePrivateKey)
+
+            step = "chrome"
+            server = ThreadingHTTPServer(("127.0.0.1", page_port), _PageHandler)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            debug_port = _free_port()
+            page_url = f"{origin}/"
+            browser = subprocess.Popen(
+                [chrome, "--headless=new", f"--remote-debugging-port={debug_port}",
+                 "--remote-debugging-address=127.0.0.1",
+                 f"--user-data-dir={Path(tmp) / 'chrome'}", "--no-first-run",
+                 page_url],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )  # fmt: skip
+            await _wait_for_http(f"http://127.0.0.1:{debug_port}/json/version", 30)
+            report["chrome_version"] = (await _json(debug_port, "/json/version"))[
+                "Browser"
+            ]
+            targets: list[str] = []
+            for _ in range(100):
+                targets = [
+                    str(t["id"])
+                    for t in await _json(debug_port, "/json/list")
+                    if t.get("url") == page_url
+                ]
+                if targets:
+                    break
+                await asyncio.sleep(0.1)
+            if not targets:
+                raise RuntimeError("the spike page never opened")
+            conn = await CdpConnection.open(await page_ws_url(debug_port, targets[0]))
+            for _ in range(100):
+                ready = await conn.send(
+                    "Runtime.evaluate",
+                    {"expression": "typeof spikeLogin", "returnByValue": True},
+                )
+                if ready["result"].get("value") == "function":
+                    break
+                await asyncio.sleep(0.1)
+            await conn.send("Page.bringToFront")
+            await conn.send("Emulation.setFocusEmulationEnabled", {"enabled": True})
+            await conn.send("WebAuthn.enable")
+
+            step = "login iteration"
+            for _ in range(iterations):
+                report["iterations"].append(
+                    await _one_login(conn, fido2, loaded.public_key(), origin)
+                )
+            red = _judge(report, iterations)
+        except Exception as exc:  # every failure is a finding, not a crash
+            red = f"{step}: {type(exc).__name__}: {exc}"
+        finally:
+            if conn is not None:
+                await conn.close()
+            if browser is not None:
+                browser.terminate()
+                try:
+                    browser.wait(10)
+                except subprocess.TimeoutExpired:
+                    browser.kill()
+                    browser.wait()
+            if server is not None:
+                server.shutdown()
+                server.server_close()
+            subprocess.run(
+                ["docker", "rm", "-f", container], capture_output=True, check=False
+            )
+
+    windows = [r["window_ms"] for r in report["iterations"]]
+    if windows:
+        report["window_ms_min"] = min(windows)
+        report["window_ms_median"] = round(statistics.median(windows), 2)
+        report["window_ms_max"] = max(windows)
+    report["verdict"] = "red" if red else "green"
+    if red:
+        report["red_reason"] = red
+    return report
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--chrome", required=True, help="Chrome/Chromium binary")
+    parser.add_argument("--bw", default="npx -y @bitwarden/cli", help="bw command")
+    parser.add_argument("--iterations", type=int, default=5)
+    parser.add_argument("--out", help="also write the JSON report here")
+    args = parser.parse_args()
+    report = asyncio.run(run_spike(args.chrome, args.bw.split(), args.iterations))
+    text = json.dumps(report, indent=2)
+    if args.out:
+        Path(args.out).write_text(text + "\n")
+    print(text)
+
+
+if __name__ == "__main__":
+    main()
