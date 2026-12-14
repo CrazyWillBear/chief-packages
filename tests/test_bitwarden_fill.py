@@ -65,6 +65,52 @@ def test_a_page_that_changes_before_a_field_is_filled_gets_nothing(then: str) ->
     assert "Input.insertText" not in page.sent
 
 
+class DialogPage:
+    """A page whose dialog opens on submit: from then on nothing answers."""
+
+    def __init__(self) -> None:
+        self.blocked = False
+        self.filled = 0
+
+    async def send(self, method: str, params: dict[str, Any] | None = None) -> Any:
+        if self.blocked:
+            await asyncio.Event().wait()
+        if method == "Page.getFrameTree":
+            frame = {"id": "f", "loaderId": "l", "url": "https://example.com/"}
+            return {"frameTree": {"frame": frame}}
+        if method == "Page.createIsolatedWorld":
+            return {"executionContextId": 1}
+        if method == "Input.insertText":
+            self.filled = len((params or {})["text"])
+        if method == "Runtime.evaluate":
+            action = (params or {})["expression"].rpartition("(")[2].strip('")')
+            if action == "submit":
+                self.blocked = True
+                return {"result": {"value": "form"}}
+            if action.startswith("length:"):
+                return {"result": {"value": self.filled}}
+            seen = {"password": True, "username": False, "code": False, "ready": True}
+            value = seen if action == "detect" else True
+            return {"result": {"value": value}}
+        return {}
+
+
+def test_a_blocked_page_does_not_hold_a_cancelled_fill_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(bw_fill, "CLEAR_SECONDS", 0.1, raising=False)
+
+    async def go() -> None:
+        fill = bw_fill.fill_login(DialogPage(), _login("https://example.com"))
+        limited = asyncio.create_task(asyncio.wait_for(fill, 1))
+        done, _ = await asyncio.wait({limited}, timeout=5)
+        assert done, "the clean-up never returned"
+        with pytest.raises(TimeoutError):
+            limited.result()
+
+    asyncio.run(go())
+
+
 @pytest.fixture(scope="module")
 def chrome_port() -> Iterator[int]:
     with bitwarden_site.chrome() as port:

@@ -21,6 +21,7 @@ from bw_vault import Login
 
 SETTLE_SECONDS = 10.0
 POLL_SECONDS = 0.25
+CLEAR_SECONDS = 5.0  # for the clean-up: an open dialog leaves CDP unanswered
 WORLD = "bitwarden-fill"
 CHANGED = "the page changed during the fill; nothing more was filled"
 
@@ -317,7 +318,8 @@ async def fill_login(page: Page, login: Login, settle: float = SETTLE_SECONDS) -
     except BaseException:  # a cancelled (timed out) fill must clear up too
         if typed:
             with contextlib.suppress(Exception):
-                await _everywhere(page, "clear")
+                async with asyncio.timeout(CLEAR_SECONDS):
+                    await _everywhere(page, "clear")
         raise
 
 
