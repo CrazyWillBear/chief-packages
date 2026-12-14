@@ -166,6 +166,10 @@ def server(workdir: Path) -> Iterator[Server]:
         "SIGNUPS_ALLOWED=true",
         "-e",
         "I_REALLY_WANT_VOLATILE_STORAGE=true",
+        # ``bw`` asks for a token on every sync; the default limit of 10 a minute
+        # is one this module's brokers can reach.
+        "-e",
+        "LOGIN_RATELIMIT_MAX_BURST=1000",
         "-v",
         f"{tls}:/ssl:ro",
         "-e",
