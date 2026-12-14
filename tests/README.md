@@ -24,3 +24,9 @@ real-loader tests actually execute instead of silently skipping:
 ```
 CHIEF_CORE_REQUIRED=1 uv run pytest
 ```
+
+## Bitwarden end-to-end
+
+`test_bitwarden_e2e.py` runs the broker against a throwaway Vaultwarden
+container, so it needs Docker and `bw` on PATH (`npm i -g @bitwarden/cli`).
+Without them it skips; **`BITWARDEN_E2E_REQUIRED=1`** makes that a failure.
