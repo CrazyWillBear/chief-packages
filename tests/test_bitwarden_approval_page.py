@@ -344,3 +344,49 @@ def test_standing_approvals_are_listed_and_revoked(
     assert reply.status_code == 200
     assert not approvals.standing("id-1")
     assert "Example" not in client.get("/approvals").text
+
+
+@pytest.mark.parametrize(
+    "field,secret", [("", "password"), ("pin", "hidden field pin")]
+)
+def test_the_page_shows_what_a_run_will_do(
+    approvals: Any, client: TestClient, field: str, secret: str
+) -> None:
+    request_id = approvals.request(
+        "id-1",
+        "Example",
+        "",
+        "s1",
+        action=bw_approvals.RUN,
+        var="TOKEN",
+        command='curl -d "<x>" $TOKEN',
+        field=field,
+    )
+    text = client.get(f"/approve/{request_id}").text
+    for shown in (
+        "Approve a command?",
+        "Example",
+        secret,
+        "TOKEN",
+        "curl -d &quot;&lt;x&gt;&quot; $TOKEN",
+        "s1",
+        "run a command with the secret",
+    ):
+        assert shown in text
+    assert "<x>" not in text and "Site:" not in text
+
+
+def test_a_run_grant_is_listed_as_for_commands(
+    approvals: Any, client: TestClient
+) -> None:
+    request_id = approvals.request("id-1", "Example", "", "s1", action=bw_approvals.RUN)
+    approvals.approve(request_id, bw_approvals.ALWAYS)
+    assert "<b>Example</b> for commands<br>" in client.get("/approvals").text
+    key = bw_approvals.standing_key("id-1", bw_approvals.RUN)
+    reply = client.post(
+        "/approvals/revoke",
+        json={"item_id": key},
+        headers={"Origin": approvals.origin},
+    )
+    assert reply.status_code == 200
+    assert not approvals.standing("id-1", bw_approvals.RUN)
