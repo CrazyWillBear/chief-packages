@@ -17,6 +17,7 @@ import pytest
 pytestmark = pytest.mark.timeout(120)
 
 PASSWORD = "pw-SECRET-fill"
+NEW_PASSWORD = "new-SECRET-fill"
 
 
 def test_frames_flattens_the_tree_with_the_top_frame_first() -> None:
@@ -253,6 +254,22 @@ def test_a_look_alike_host_is_not_filled(
     assert site.posts == []
 
 
+async def _inputs(port: int, target: str) -> str:
+    """Every input on the page, as ``name=value``."""
+    conn = await cdp_client.CdpConnection.open(
+        await cdp_client.page_ws_url(port, target)
+    )
+    try:
+        script = (
+            "[...document.querySelectorAll('input')]"
+            ".map(el => el.name + '=' + el.value).join()"
+        )
+        result = await conn.send("Runtime.evaluate", {"expression": script})
+        return str(result["result"]["value"])
+    finally:
+        await conn.close()
+
+
 def test_a_failed_submit_leaves_no_password_in_the_page(
     chrome_port: int, site: bitwarden_site.Site
 ) -> None:
@@ -264,18 +281,7 @@ def test_a_failed_submit_leaves_no_password_in_the_page(
                 await bw_fill.fill_in_tab(
                     chrome_port, target, _login("http://127.0.0.1/")
                 )
-            conn = await cdp_client.CdpConnection.open(
-                await cdp_client.page_ws_url(chrome_port, target)
-            )
-            try:
-                script = (
-                    "[...document.querySelectorAll('input')]"
-                    ".map(el => el.name + '=' + el.value).join()"
-                )
-                result = await conn.send("Runtime.evaluate", {"expression": script})
-                return str(result["result"]["value"])
-            finally:
-                await conn.close()
+            return await _inputs(chrome_port, target)
         finally:
             await cdp_client.close_tab(chrome_port, target)
 
@@ -307,3 +313,80 @@ def test_the_tabs_url_is_read(chrome_port: int, site: bitwarden_site.Site) -> No
             await cdp_client.close_tab(chrome_port, target)
 
     assert asyncio.run(go()) == url
+
+
+def _set(port: int, url: str, new: str = NEW_PASSWORD, old: str | None = None) -> None:
+    async def go() -> None:
+        target = await cdp_client.create_tab(port, url)
+        try:
+            login = dataclasses.replace(_login("http://127.0.0.1/"), password=new)
+            await bw_fill.set_password_in_tab(port, target, login, old)
+        finally:
+            await cdp_client.close_tab(port, target)
+
+    asyncio.run(go())
+
+
+def test_a_signup_form_gets_the_new_password_twice(
+    chrome_port: int, site: bitwarden_site.Site
+) -> None:
+    _set(chrome_port, f"http://127.0.0.1:{site.port}/signup")
+    assert [(path, form) for path, _, form in site.posts] == [
+        (
+            "/signup",
+            {"username": "alice", "password": NEW_PASSWORD, "confirm": NEW_PASSWORD},
+        )
+    ]
+
+
+@pytest.mark.parametrize("page", ["/change-password", "/change-password-plain"])
+def test_a_password_change_form_gets_the_old_and_the_new(
+    chrome_port: int, site: bitwarden_site.Site, page: str
+) -> None:
+    _set(chrome_port, f"http://127.0.0.1:{site.port}{page}", old=PASSWORD)
+    assert [form for _, _, form in site.posts] == [
+        {"current": PASSWORD, "new": NEW_PASSWORD, "confirm": NEW_PASSWORD}
+    ]
+    assert site.password == NEW_PASSWORD
+
+
+def test_a_failed_change_leaves_no_password_in_the_page(
+    chrome_port: int, site: bitwarden_site.Site
+) -> None:
+    async def go() -> str:
+        url = f"http://127.0.0.1:{site.port}/change-password-broken"
+        target = await cdp_client.create_tab(chrome_port, url)
+        try:
+            login = dataclasses.replace(
+                _login("http://127.0.0.1/"), password=NEW_PASSWORD
+            )
+            with pytest.raises(
+                bw_fill.FillError, match="still shows the change-password form"
+            ):
+                await bw_fill.set_password_in_tab(chrome_port, target, login, PASSWORD)
+            return await _inputs(chrome_port, target)
+        finally:
+            await cdp_client.close_tab(chrome_port, target)
+
+    assert asyncio.run(go()) == "current=,new=,confirm="
+    assert site.posts == []
+
+
+@pytest.mark.parametrize(
+    "url,old,message",
+    [
+        ("http://127.0.0.1:{}/login", None, "no sign-up form found"),
+        ("http://localhost:{}/change-password", PASSWORD, "on http://localhost:"),
+    ],
+    ids=["no-signup-form", "wrong-site"],
+)
+def test_no_new_password_goes_where_it_should_not(
+    chrome_port: int,
+    site: bitwarden_site.Site,
+    url: str,
+    old: str | None,
+    message: str,
+) -> None:
+    with pytest.raises(bw_fill.FillError, match=message):
+        _set(chrome_port, url.format(site.port), old=old)
+    assert site.posts == []

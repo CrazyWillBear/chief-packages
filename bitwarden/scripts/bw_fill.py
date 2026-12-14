@@ -1,4 +1,4 @@
-"""Fill a login into a browser tab over CDP, and say how it went.
+"""Fill a login, or a new password, into a browser tab over CDP, and say how it went.
 
 The top page and the frame holding the field must both match the item, checked
 again before every field. A fill the owner approved for one site also keeps the
@@ -25,6 +25,7 @@ POLL_SECONDS = 0.25
 CLEAR_SECONDS = 5.0  # for the clean-up: an open dialog leaves CDP unanswered
 WORLD = "bitwarden-fill"
 CHANGED = "the page changed during the fill; nothing more was filled"
+FORMS = {"signup": "sign-up", "change": "change-password"}
 
 # Runs in an isolated world: the page's own scripts cannot redefine what it
 # calls. ``action`` is only ever one of this module's literals.
@@ -51,11 +52,30 @@ PAGE_JS = r"""(action) => {
         Node.DOCUMENT_POSITION_FOLLOWING).pop());
   };
   const code = () => inputs().find(isCode);
+  const secrets = () => inputs().filter((el) => el.type === "password");
+  const marked = (el) => hint(el).includes("new-password");
+  const current = () =>
+    secrets().find((el) => hint(el).includes("current-password")) ||
+    secrets().find((el) => !marked(el));
+  const fresh = (change) => {  // the fields that take a new password
+    const all = secrets();
+    if (all.some(marked)) return all.filter(marked);
+    if (change) return all.filter((el) => el !== current());
+    return all.length === 2 ? all : [];
+  };
 
   const [verb, kind] = action.split(":");
-  const field = () => (kind === "username" ? username() : password());
+  const field = () => {
+    if (kind === "username") return username();
+    if (kind === "password") return password();
+    if (kind === "current") return current();
+    const [, form, i] = kind.match(/^(signup|change)([01])$/);
+    return fresh(form === "change")[Number(i)];
+  };
   if (verb === "detect") {
     const found = { password: !!password(), username: !!username(), code: !!code() };
+    found.signup = fresh(false).length;
+    found.change = current() ? fresh(true).length : 0;
     const asks = new RegExp("check your (phone|device)|approve (the |this )?" +
       "(sign[- ]?in|login|request)|push notification|sent a notification|" +
       "tap (yes|approve)", "i");
@@ -76,7 +96,7 @@ PAGE_JS = r"""(action) => {
     return el ? el.value.length : -1;
   }
   if (verb === "submit") {
-    const el = password() || username();
+    const el = password() || username() || secrets()[0];
     const form = el && el.form;
     if (form) {
       const submitter = Array.from(form.querySelectorAll(
@@ -126,7 +146,7 @@ class Frame:
 class Scan:
     frame: Frame  # the first matching frame with a field to fill, else the top
     ctx: int
-    seen: dict[str, bool]  # what ``detect`` found there
+    seen: dict[str, Any]  # what ``detect`` found there
     ready: bool  # whether the top page has finished loading
 
 
@@ -191,7 +211,15 @@ def check_site(login: Login, url: str) -> None:
         )
 
 
-async def _scan(page: Page, login: Login) -> Scan:
+def _has_login_fields(seen: dict[str, Any]) -> bool:
+    return bool(seen["password"] or seen["username"])
+
+
+async def _scan(
+    page: Page,
+    login: Login,
+    wants: Callable[[dict[str, Any]], object] = _has_login_fields,
+) -> Scan:
     found = await _frames(page)
     top = found[0]
     if not top.url:  # a new tab, before its first page has arrived
@@ -207,7 +235,7 @@ async def _scan(page: Page, login: Login) -> Scan:
         seen = await _eval(page, ctx, "detect")
         if frame is top:
             first = Scan(frame, ctx, seen, seen["ready"])
-        if first is not None and (seen["password"] or seen["username"]):
+        if first is not None and wants(seen):
             return Scan(frame, ctx, seen, first.ready)
     if first is None:
         raise cdp_client.CdpError("the page is not ready")
@@ -215,7 +243,11 @@ async def _scan(page: Page, login: Login) -> Scan:
 
 
 async def _poll(
-    page: Page, login: Login, done: Callable[[Scan], bool], settle: float
+    page: Page,
+    login: Login,
+    done: Callable[[Scan], object],
+    settle: float,
+    wants: Callable[[dict[str, Any]], object] = _has_login_fields,
 ) -> Scan | None:
     """Scan until ``done`` or ``settle`` runs out; the last scan, if it worked."""
     loop = asyncio.get_running_loop()
@@ -223,7 +255,7 @@ async def _poll(
     while True:
         scan = None
         with contextlib.suppress(cdp_client.CdpError):  # mid-navigation
-            scan = await _scan(page, login)
+            scan = await _scan(page, login, wants)
         if (scan is not None and done(scan)) or loop.time() >= deadline:
             return scan
         await asyncio.sleep(POLL_SECONDS)
@@ -246,16 +278,20 @@ def _js_length(value: str) -> int:
     return len(value.encode("utf-16-le")) // 2
 
 
-async def _fill_field(
-    page: Page, scan: Scan, login: Login, kind: Literal["username", "password"]
-) -> None:
-    value = login.password if kind == "password" else login.username or ""
+async def _type(page: Page, scan: Scan, login: Login, kind: str, value: str) -> None:
     await _recheck(page, scan, login)
     if not await _eval(page, scan.ctx, f"focus:{kind}"):
         raise FillError(f"the {kind} field could not be focused")
     await page.send("Input.insertText", {"text": value})
     if await _eval(page, scan.ctx, f"length:{kind}") != _js_length(value):
         raise FillError(f"the {kind} field did not take the value")
+
+
+async def _fill_field(
+    page: Page, scan: Scan, login: Login, kind: Literal["username", "password"]
+) -> None:
+    value = login.password if kind == "password" else login.username or ""
+    await _type(page, scan, login, kind, value)
 
 
 async def _submit(page: Page, scan: Scan) -> None:
@@ -339,6 +375,77 @@ async def fill_login(page: Page, login: Login, settle: float = SETTLE_SECONDS) -
         raise
 
 
+async def _form_gone(page: Page, mode: str, settle: float) -> None:
+    """Wait for the submitted form to go away."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + settle
+    await asyncio.sleep(0.5)  # let the submit start to navigate
+    quiet = 0
+    seen: list[Any] = []
+    while True:
+        try:
+            seen = await _everywhere(page, "detect")
+        except cdp_client.CdpError:  # mid-navigation
+            seen = []
+        settled = bool(seen) and seen[0]["ready"]
+        quiet = quiet + 1 if settled and not any(s[mode] for s in seen) else 0
+        if quiet >= 2:
+            return
+        if loop.time() >= deadline:
+            break
+        await asyncio.sleep(POLL_SECONDS)
+    if not seen:
+        raise FillError("the page did not settle after submitting")
+    if any(s[mode] for s in seen):
+        form = FORMS[mode]
+        raise FillError(f"the site still shows the {form} form after submitting")
+
+
+async def fill_new_password(
+    page: Page,
+    login: Login,
+    old_password: str | None,
+    settle: float = SETTLE_SECONDS,
+) -> None:
+    """Fill ``login.password`` as a new password and submit: a sign-up when there
+    is no ``old_password``, else a password change."""
+    mode = "signup" if old_password is None else "change"
+
+    def has_form(seen: dict[str, Any]) -> bool:
+        return bool(seen[mode])
+
+    await page.send("Emulation.setFocusEmulationEnabled", {"enabled": True})
+    scan = await _poll(
+        page, login, lambda s: s.ready and has_form(s.seen), settle, has_form
+    )
+    if scan is None:
+        raise FillError("the page did not settle")
+    if not scan.seen[mode]:
+        where = origin(scan.frame.url)
+        raise FillError(f"no {FORMS[mode]} form found on {where}")
+    if scan.seen[mode] > 2:
+        raise FillError(f"the {FORMS[mode]} form has too many new password fields")
+    typed = False
+    try:
+        if old_password is None:
+            if scan.seen["username"]:
+                await _type(page, scan, login, "username", login.username or "")
+        else:
+            typed = True
+            await _type(page, scan, login, "current", old_password)
+        typed = True
+        for i in range(scan.seen[mode]):
+            await _type(page, scan, login, f"{mode}{i}", login.password)
+        await _submit(page, scan)
+        await _form_gone(page, mode, settle)
+    except BaseException:  # a cancelled (timed out) fill must clear up too
+        if typed:
+            with contextlib.suppress(Exception):
+                async with asyncio.timeout(CLEAR_SECONDS):
+                    await _everywhere(page, "clear")
+        raise
+
+
 async def tab_url(cdp_port: int, target_id: str) -> str:
     """The URL of the tab's top page."""
     url = await cdp_client.page_ws_url(cdp_port, target_id)
@@ -357,5 +464,16 @@ async def fill_in_tab(cdp_port: int, target_id: str, login: Login) -> str:
     conn = await cdp_client.CdpConnection.open(url)
     try:
         return await fill_login(conn, login)
+    finally:
+        await conn.close()
+
+
+async def set_password_in_tab(
+    cdp_port: int, target_id: str, login: Login, old_password: str | None
+) -> None:
+    url = await cdp_client.page_ws_url(cdp_port, target_id)
+    conn = await cdp_client.CdpConnection.open(url)
+    try:
+        await fill_new_password(conn, login, old_password)
     finally:
         await conn.close()
