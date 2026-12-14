@@ -9,8 +9,11 @@ so it deletes the local tokens and tells the owner exactly how to finish.
 
 1. Delete the installed skill dir `skills/google-workspace/` (this also removes
    the copied helper scripts `gw_aliases.py`, `tool_gate.py`, `oauth_consent.py`,
-   and `version_check.py`).
-2. Unwire the MCP server + its gate/hook posture:
+   `login_server.py`, and `version_check.py`).
+2. Unwire the MCP servers + their gate/hook posture:
+   - Remove the `google-workspace` and `google-workspace-login` entries from
+     `config.yaml`'s `mcp_servers` (they are what launch the servers; the
+     manifest only declares them).
    - Remove the read tool names this package added to `config.yaml`'s
      `gate.approved` list (the block `tool_gate.py approved-yaml` printed at
      install — the `mcp_google-workspace_*` read names). Leave any unrelated

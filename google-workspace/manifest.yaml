@@ -25,6 +25,28 @@ mcp_servers:
       - gmail
       - drive
       - calendar
+    # Where upstream finds the client and keeps tokens. The RUNNING server comes
+    # from config.yaml (scripts/config_entry.py merges these in; ${repo} = the
+    # repo root, written absolute) — an existing entry's env is never replaced.
+    env: &gw_env
+      WORKSPACE_MCP_CREDENTIALS_DIR: ${repo}/secrets/google_tokens
+      GOOGLE_CLIENT_SECRET_PATH: ${repo}/secrets/google_workspace_credentials
+  # The login. chief's shell is sandboxed away from secrets/, so the consent flow
+  # runs here instead: a daemon-spawned stdio server (outside the sandbox) that
+  # reads the client file and writes tokens; the model sees only status text.
+  # It borrows the upstream venv for `mcp`; --project (not --directory) keeps
+  # cwd at the repo root. Same env as the server above, so tokens land where it
+  # reads them.
+  google-workspace-login:
+    command:
+      - uv
+      - run
+      - --frozen
+      - --project
+      - data/google-workspace/server
+      - python
+      - skills/google-workspace/scripts/login_server.py
+    env: *gw_env
 skills:
   - skills/google-workspace
 config_keys:

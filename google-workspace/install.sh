@@ -8,8 +8,8 @@
 # the loader reads the cloned package dir. This script ALSO clones the pinned
 # upstream MCP server, applies the auth-result-header patch (fail-loud), and
 # warms its deps (setup_upstream.sh, #7). Authorizing an account (consent by
-# paste, #8) is an interactive step the agent runs from INSTALL.md with the
-# copied oauth_consent.py, not here. It also copies version_check.py (#9), the
+# paste, #8) is an interactive step run through the login MCP tools after
+# INSTALL.md step 3 wires config.yaml, not here. It also copies version_check.py (#9), the
 # deterministic upstream-release check a schedule/timer runs; the pin in
 # patches/upstream.pin is the version stamp that check reads (no separate stamp).
 #
@@ -37,10 +37,13 @@ cp "$here/scripts/gw_aliases.py" "$dst/scripts/gw_aliases.py"
 # skill/INSTALL document so `uv run python .../tool_gate.py reads` works to list
 # the read tool names to register on the gate's approve set.
 cp "$here/scripts/tool_gate.py" "$dst/scripts/tool_gate.py"
-# oauth_consent.py is the consent-by-paste OAuth helper (#8) — land it at the
-# path the skill/INSTALL document so `uv run python .../oauth_consent.py url …`
-# / `… exchange …` authorize an account and write its per-account credential.
+# The login (#8) runs as the daemon-spawned google-workspace-login MCP server
+# (login_server.py, importing oauth_consent.py), NOT from the sandboxed shell:
+# chief's shell cannot read secrets/. Both land beside the skill, where the
+# manifest's login command and INSTALL.md point. config_entry.py (run from the cloned package dir, where it finds
+# manifest.yaml) wires both servers into config.yaml without overwriting an existing entry (INSTALL step 3).
 cp "$here/scripts/oauth_consent.py" "$dst/scripts/oauth_consent.py"
+cp "$here/scripts/login_server.py" "$dst/scripts/login_server.py"
 # version_check.py is the deterministic upstream-release check (#9) — land it at
 # the path INSTALL/SKILL document so `uv run python .../version_check.py check`
 # works from a schedule or an OS timer. (auth_failure.py is NOT copied here: it
