@@ -258,3 +258,108 @@ def test_the_enrol_command_prints_a_link(
     assert link.startswith(f"{URL}/enroll/")
     token = link.rpartition("/")[2]
     assert bw_approvals.Approvals(directory, URL).enrollment_open(token)
+
+
+def _quick_pin(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(bw_approvals, "PIN_ITERATIONS", 1000)
+
+
+def test_the_pin_is_kept_only_as_a_slow_hash(
+    approvals: bw_approvals.Approvals, directory: Path
+) -> None:
+    assert not approvals.pin_set()
+    approvals.set_pin("123456")
+    assert approvals.pin_set()
+    path = directory / "pin.json"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert "123456" not in path.read_text()
+    assert json.loads(path.read_text())["iterations"] >= 600_000
+
+
+def test_a_pin_is_right_or_costs_a_try(
+    approvals: bw_approvals.Approvals, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _quick_pin(monkeypatch)
+    approvals.set_pin("123456")
+    approvals.check_pin("123456")
+    with pytest.raises(bw_approvals.WrongPin, match="4 tries left"):
+        approvals.check_pin("000000")
+
+
+def test_five_wrong_pins_lock_until_a_new_one_is_set(
+    approvals: bw_approvals.Approvals, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _quick_pin(monkeypatch)
+    approvals.set_pin("123456")
+    for _ in range(4):
+        with pytest.raises(bw_approvals.WrongPin):
+            approvals.check_pin("000000")
+    with pytest.raises(bw_approvals.WrongPin, match="now locked"):
+        approvals.check_pin("000000")
+    assert approvals.pin_locked()
+    with pytest.raises(bw_approvals.PinLocked):
+        approvals.check_pin("123456")
+    approvals.set_pin("654321")
+    assert not approvals.pin_locked()
+    with pytest.raises(bw_approvals.WrongPin):
+        approvals.check_pin("123456")
+    approvals.check_pin("654321")
+
+
+def test_a_right_pin_forgets_the_misses(
+    approvals: bw_approvals.Approvals, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _quick_pin(monkeypatch)
+    approvals.set_pin("123456")
+    for _ in range(2):
+        for _ in range(4):
+            with pytest.raises(bw_approvals.WrongPin):
+                approvals.check_pin("000000")
+        approvals.check_pin("123456")
+    assert not approvals.pin_locked()
+
+
+def test_a_pin_must_be_set_and_of_a_sane_length(
+    approvals: bw_approvals.Approvals,
+) -> None:
+    with pytest.raises(bw_approvals.ApprovalError):
+        approvals.check_pin("123456")
+    for pin in ("12345", "1" * 65):
+        with pytest.raises(bw_approvals.ApprovalError, match="6 to 64"):
+            approvals.set_pin(pin)
+    assert not approvals.pin_set()
+
+
+def test_the_url_picks_the_mode(
+    approvals: bw_approvals.Approvals,
+    directory: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _quick_pin(monkeypatch)
+    lan = "http://192.168.1.5:8132"
+    with pytest.raises(ValueError, match="--approval-url"):
+        bw_approvals.approval_mode(lan, directory)
+    approvals.set_pin("123456")
+    assert bw_approvals.approval_mode(lan, directory) == bw_approvals.PIN
+    for url in (URL, "http://localhost:8132"):
+        assert bw_approvals.approval_mode(url, directory) == bw_approvals.PASSKEY
+    with pytest.raises(ValueError, match="--approval-url"):
+        bw_approvals.approval_mode("box.example.ts.net", directory)
+
+
+@pytest.mark.parametrize("second", ["123456", "123457"])
+def test_set_pin_asks_twice_and_prints_no_pin(
+    directory: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    second: str,
+) -> None:
+    _quick_pin(monkeypatch)
+    typed = iter(["123456", second])
+    monkeypatch.setattr("getpass.getpass", lambda prompt: next(typed))
+    code = bw_approvals.main(["set-pin", "--dir", str(directory)])
+    matched = second == "123456"
+    assert code == (0 if matched else 1)
+    assert (directory / "pin.json").exists() == matched
+    out = capsys.readouterr()
+    assert "12345" not in out.out + out.err

@@ -22,6 +22,8 @@ import bw_match
 import bw_vault
 import pytest
 import tab_lookup
+from bw_approval_page import build_app
+from starlette.testclient import TestClient
 
 ITEMS = [{"name": "Example", "sites": ["https://example.com"], "username": "alice"}]
 GOOD = b'{"op":"vault_list"}\n'
@@ -689,3 +691,26 @@ def test_filling_without_approvals_refuses_to_start(
         bw_broker.main([*required, "--tab-socket", "/nowhere", *flags])
     assert stopped.value.code == 2
     assert "--approval" in capsys.readouterr().err
+
+
+def test_a_pin_on_the_page_lets_vault_status_fill(
+    broker: Broker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(bw_approvals, "PIN_ITERATIONS", 1000)
+    broker.approvals.set_pin("123456")
+    page = TestClient(build_app(broker.approvals, bw_approvals.PIN))
+
+    async def scenario() -> None:
+        request_id = await broker.pending()
+        reply = await asyncio.to_thread(
+            page.post,
+            f"/approve/{request_id}",
+            json={"choice": "once", "pin": "123456"},
+            headers={"Origin": broker.approvals.origin},
+        )
+        assert reply.status_code == 200
+        status = await broker.ask(_status_of(request_id))
+        assert status == {"ok": True, "status": "logged_in"}
+
+    broker.run(scenario)
+    assert len(broker.fill.calls) == 1

@@ -4,6 +4,7 @@ and what it takes to be refused."""
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -279,6 +280,9 @@ def test_a_bad_registration_keeps_no_passkey(run: Run) -> None:
     run(scenario)
 
 
+LAN_URL = "http://192.168.1.5:8132"
+
+
 @pytest.fixture
 def approvals(approval_dir: Path) -> Any:
     return bw_approvals.Approvals(approval_dir, "http://localhost:8132", Clock())
@@ -344,3 +348,164 @@ def test_standing_approvals_are_listed_and_revoked(
     assert reply.status_code == 200
     assert not approvals.standing("id-1")
     assert "Example" not in client.get("/approvals").text
+
+
+ITEM = ("id-1", "Example", "https://example.com", "s1")
+
+
+@pytest.fixture
+def pin_approvals(approval_dir: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    monkeypatch.setattr(bw_approvals, "PIN_ITERATIONS", 1000)
+    approvals = bw_approvals.Approvals(approval_dir, LAN_URL, Clock())
+    approvals.set_pin("123456")
+    return approvals
+
+
+@pytest.fixture
+def pin_client(pin_approvals: Any) -> TestClient:
+    return TestClient(bw_approval_page.build_app(pin_approvals, bw_approvals.PIN))
+
+
+def _enter(
+    client: TestClient, request_id: str, pin: object, choice: str = "once"
+) -> int:
+    reply = client.post(
+        f"/approve/{request_id}",
+        json={"choice": choice, "pin": pin},
+        headers={"Origin": LAN_URL},
+    )
+    return int(reply.status_code)
+
+
+@pytest.mark.parametrize("choice", [bw_approvals.ONCE, bw_approvals.ALWAYS])
+def test_the_right_pin_approves(
+    pin_approvals: Any, pin_client: TestClient, choice: str
+) -> None:
+    request_id = pin_approvals.request(*ITEM)
+    page = pin_client.get(f"/approve/{request_id}").text
+    assert "id=pin type=password" in page and "weaker than a passkey" in page
+    assert _enter(pin_client, request_id, "123456", choice) == 200
+    assert pin_approvals.get(request_id).state == "approved"
+    assert pin_approvals.standing("id-1") == (choice == bw_approvals.ALWAYS)
+
+
+def test_a_wrong_pin_approves_nothing_and_five_lock(
+    pin_approvals: Any, pin_client: TestClient
+) -> None:
+    request_id = pin_approvals.request(*ITEM)
+    for _ in range(5):
+        assert _enter(pin_client, request_id, "000000") == 403
+        assert pin_approvals.get(request_id).state == "pending"
+    assert _enter(pin_client, request_id, "123456") == 423
+    assert pin_approvals.get(request_id).state == "pending"
+    page = pin_client.get(f"/approve/{request_id}").text
+    assert bw_approvals.LOCKED in page and "<button" not in page
+
+
+def test_a_pin_post_must_be_ours_and_well_formed(
+    pin_approvals: Any, pin_client: TestClient
+) -> None:
+    request_id = pin_approvals.request(*ITEM)
+    body = {"choice": "once", "pin": "123456"}
+    for headers in ({}, {"Origin": "http://evil.example"}):
+        reply = pin_client.post(f"/approve/{request_id}", json=body, headers=headers)
+        assert reply.status_code == 403
+    assert _enter(pin_client, request_id, 123456) == 400
+    assert _enter(pin_client, request_id, "123456", "forever") == 400
+    assert pin_approvals.get(request_id).state == "pending"
+
+
+def test_an_expired_request_costs_no_pin_try(
+    approval_dir: Path, pin_approvals: Any, pin_client: TestClient
+) -> None:
+    request_id = pin_approvals.request(*ITEM)
+    pin_approvals._clock.now += bw_approvals.REQUEST_SECONDS + 1
+    assert _enter(pin_client, request_id, "000000") == 403
+    assert "pin_misses" not in (approval_dir / "state.json").read_text()
+
+
+def test_pin_mode_serves_no_passkey_routes(
+    pin_approvals: Any, pin_client: TestClient
+) -> None:
+    request_id = pin_approvals.request(*ITEM)
+    ours = {"Origin": LAN_URL}
+    options = f"/approve/{request_id}/options"
+    assert pin_client.post(options, json={}, headers=ours).status_code == 404
+    token = pin_approvals.new_enrollment()
+    assert pin_client.get(f"/enroll/{token}").status_code == 404
+
+
+def test_passkey_mode_takes_no_pin(
+    approvals: Any, client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(bw_approvals, "PIN_ITERATIONS", 1000)
+    approvals.set_pin("123456")
+    request_id = approvals.request(*ITEM)
+    reply = client.post(
+        f"/approve/{request_id}",
+        json={"choice": "once", "pin": "123456"},
+        headers={"Origin": approvals.origin},
+    )
+    assert reply.status_code == 403
+    assert approvals.get(request_id).state == "pending"
+
+
+def test_the_pin_reaches_no_log_or_file(
+    approval_dir: Path,
+    pin_approvals: Any,
+    pin_client: TestClient,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    request_id = pin_approvals.request(*ITEM)
+    assert _enter(pin_client, request_id, "739154") == 403
+    assert _enter(pin_client, request_id, "123456") == 200
+    files = b"".join(p.read_bytes() for p in approval_dir.iterdir())
+    for pin in ("123456", "739154"):
+        assert pin not in caplog.text
+        assert pin.encode() not in files
+
+
+def _post(client: TestClient, path: str, **body: object) -> httpx.Response:
+    reply: httpx.Response = client.post(path, json=body, headers={"Origin": LAN_URL})
+    return reply
+
+
+def _always(approvals: Any) -> None:
+    approvals.approve(approvals.request(*ITEM), bw_approvals.ALWAYS)
+
+
+def test_pin_mode_lists_and_revokes_only_with_the_pin(
+    pin_approvals: Any, pin_client: TestClient
+) -> None:
+    _always(pin_approvals)
+    page = pin_client.get("/approvals").text
+    assert "id=pin type=password" in page
+    assert "Example" not in page and "example.com" not in page
+
+    for path in ("/approvals", "/approvals/revoke"):
+        assert _post(pin_client, path, item_id="id-1").status_code == 400
+        assert _post(pin_client, path, item_id="id-1", pin="").status_code == 400
+        wrong = _post(pin_client, path, item_id="id-1", pin="000000")
+        assert wrong.status_code == 403 and "Example" not in wrong.text
+    assert pin_approvals.standing("id-1")
+
+    listed = _post(pin_client, "/bitwarden/approvals", pin="123456")
+    assert listed.status_code == 200 and "Example" in listed.json()["html"]
+    revoked = _post(pin_client, "/approvals/revoke", item_id="id-1", pin="123456")
+    assert revoked.status_code == 200
+    assert not pin_approvals.standing("id-1")
+
+
+def test_wrong_pins_on_the_standing_list_lock_it(
+    pin_approvals: Any, pin_client: TestClient
+) -> None:
+    _always(pin_approvals)
+    for _ in range(5):
+        assert _post(pin_client, "/approvals", pin="000000").status_code == 403
+    for path in ("/approvals", "/approvals/revoke"):
+        reply = _post(pin_client, path, item_id="id-1", pin="123456")
+        assert reply.status_code == 423
+    assert pin_approvals.standing("id-1")
+    page = pin_client.get("/approvals").text
+    assert bw_approvals.LOCKED in page and "<button" not in page

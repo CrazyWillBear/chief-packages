@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""The broker's approvals: fill requests, standing grants, passkeys, audit log.
+"""The broker's approvals: fill requests, standing grants, passkeys, PIN, audit log.
 
 Everything lives in one directory only the broker user can reach: ``state.json``
-(written by the broker), ``enroll.json`` (written by ``enroll``, which install
-runs as the broker user) and ``audit.jsonl``. Every method is synchronous, so
-the socket and the approval page, on one event loop, never interleave.
+(written by the broker), ``enroll.json`` and ``pin.json`` (written by ``enroll``
+and ``set-pin``, which install runs as the broker user) and ``audit.jsonl``.
+Every method is synchronous, so the socket and the approval page, on one event
+loop, never interleave.
 """
 
 from __future__ import annotations
 
 import argparse
 import base64
+import getpass
 import hashlib
 import hmac
 import json
@@ -31,13 +33,44 @@ REQUEST_SECONDS = 600  # to approve, and again from approval to use
 ALWAYS_SECONDS = 60 * 86400
 ENROLL_SECONDS = 900
 PRUNE_SECONDS = 1800  # after creation, a request record is dropped
+PASSKEY, PIN = "passkey", "pin"
+PIN_FILE = "pin.json"
+PIN_ITERATIONS = 600_000
+PIN_MAX_MISSES = 5  # in a row; then locked until a new PIN is set
 
 UNKNOWN = "no such approval request, or it has expired; ask again"
 USED = "this approval was already used; ask again"
+LOCKED = "approvals are locked after too many wrong PINs; the owner must set a new PIN"
 
 
 class ApprovalError(Exception):
     """Why an approval cannot be used; safe to show."""
+
+
+class WrongPin(ApprovalError):
+    pass
+
+
+class PinLocked(ApprovalError):
+    pass
+
+
+def approval_mode(url: str, directory: Path) -> str:
+    """How the page at ``url`` approves; an https URL never takes a PIN."""
+    parts = urlsplit(url)
+    if parts.hostname == "localhost" or (parts.scheme == "https" and parts.hostname):
+        return PASSKEY
+    if parts.scheme == "http" and parts.hostname:
+        if (directory / PIN_FILE).is_file():
+            return PIN
+        raise ValueError(
+            "--approval-url is plain http, which needs a PIN; set one or use https://"
+        )
+    raise ValueError("--approval-url must be an https:// URL")
+
+
+def _pin_hash(pin: str, salt: bytes, iterations: int) -> bytes:
+    return hashlib.pbkdf2_hmac("sha256", pin.encode(), salt, iterations)
 
 
 @dataclass(frozen=True)
@@ -297,6 +330,57 @@ class Approvals:
         )
         return True
 
+    def set_pin(self, pin: str) -> None:
+        """Keep a slow hash of ``pin``; a new ``id`` lifts any lockout."""
+        if not 6 <= len(pin) <= 64:
+            raise ApprovalError("a PIN needs 6 to 64 characters")
+        salt = secrets.token_bytes(16)
+        self._write(
+            PIN_FILE,
+            {
+                "id": secrets.token_urlsafe(9),
+                "salt": _b64(salt),
+                "hash": _b64(_pin_hash(pin, salt, PIN_ITERATIONS)),
+                "iterations": PIN_ITERATIONS,
+            },
+        )
+
+    def pin_set(self) -> bool:
+        return self._read(PIN_FILE) is not None
+
+    @staticmethod
+    def _misses(state: dict[str, Any], pin_id: str) -> int:
+        entry = state.get("pin_misses")
+        return int(entry["count"]) if entry and entry["id"] == pin_id else 0
+
+    def pin_locked(self) -> bool:
+        entry = self._read(PIN_FILE)
+        return (
+            entry is not None
+            and self._misses(self._load(), entry["id"]) >= PIN_MAX_MISSES
+        )
+
+    def check_pin(self, pin: str) -> None:
+        """Raise unless ``pin`` is the owner's; each miss counts towards lockout."""
+        entry = self._read(PIN_FILE)
+        if entry is None:
+            raise ApprovalError("no PIN is set")
+        state = self._load()
+        misses = self._misses(state, entry["id"])
+        if misses >= PIN_MAX_MISSES:
+            raise PinLocked(LOCKED)
+        right = hmac.compare_digest(
+            _pin_hash(pin, base64.b64decode(entry["salt"]), entry["iterations"]),
+            base64.b64decode(entry["hash"]),
+        )
+        misses = 0 if right else misses + 1
+        state["pin_misses"] = {"id": entry["id"], "count": misses}
+        self._save(state)
+        if not right:
+            left = PIN_MAX_MISSES - misses
+            then = f"{left} tries left" if left else "approvals are now locked"
+            raise WrongPin(f"wrong PIN; {then}")
+
     def audit(
         self,
         event: str,
@@ -372,14 +456,31 @@ class Approvals:
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="bitwarden approvals")
-    enroll = parser.add_subparsers(dest="command", required=True).add_parser(
+    commands = parser.add_subparsers(dest="command", required=True)
+    enroll = commands.add_parser(
         "enroll", help="print a one-time link that adds a passkey"
     )
     enroll.add_argument("--dir", required=True, type=Path)
     enroll.add_argument("--url", required=True)
+    set_pin = commands.add_parser(
+        "set-pin", help="set the approval PIN, which also lifts a lockout"
+    )
+    set_pin.add_argument("--dir", required=True, type=Path)
     args = parser.parse_args(argv)
-    approvals = Approvals(args.dir, args.url)
-    print(approvals.enroll_link(approvals.new_enrollment()))
+    if args.command == "enroll":
+        approvals = Approvals(args.dir, args.url)
+        print(approvals.enroll_link(approvals.new_enrollment()))
+        return 0
+    pin = getpass.getpass("New PIN: ")
+    if getpass.getpass("Same PIN again: ") != pin:
+        print("the two entries differ; nothing changed", file=sys.stderr)
+        return 1
+    try:
+        Approvals(args.dir, "").set_pin(pin)
+    except ApprovalError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    print("PIN set; PIN approvals are unlocked.")
     return 0
 
 
