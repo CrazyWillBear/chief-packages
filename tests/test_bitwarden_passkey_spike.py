@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import ipaddress
 import json
 import uuid
 from datetime import datetime
 from typing import Any
 
 import pytest
+from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from passkey_spike import (
@@ -22,6 +24,7 @@ from passkey_spike import (
     bw_fido2_credential,
     cdp_credential,
     make_register_payload,
+    self_signed_cert,
     verify_assertion,
 )
 
@@ -210,3 +213,25 @@ def test_register_payload_verification_token() -> None:
     assert set(payload) == set(plain) | {"emailVerificationToken"}
     for field in ("email", "masterPasswordHash", "kdf", "kdfIterations"):
         assert payload[field] == plain[field]
+
+
+def test_self_signed_cert() -> None:
+    cert_pem, key_pem = self_signed_cert("localhost")
+    cert = x509.load_pem_x509_certificate(cert_pem)
+    ext = cert.extensions
+
+    san = ext.get_extension_for_class(x509.SubjectAlternativeName).value
+    assert san.get_values_for_type(x509.DNSName) == ["localhost"]
+    assert ipaddress.ip_address("127.0.0.1") in san.get_values_for_type(x509.IPAddress)
+    key = serialization.load_pem_private_key(key_pem, password=None)
+    assert isinstance(key, ec.EllipticCurvePrivateKey)
+    public = cert.public_key()
+    assert isinstance(public, ec.EllipticCurvePublicKey)
+    assert key.public_key().public_numbers() == public.public_numbers()
+    assert ext.get_extension_for_class(x509.BasicConstraints).value.ca is True
+    usage = ext.get_extension_for_class(x509.ExtendedKeyUsage).value
+    assert x509.oid.ExtendedKeyUsageOID.SERVER_AUTH in usage
+    ext.get_extension_for_class(x509.SubjectKeyIdentifier)
+    ext.get_extension_for_class(x509.AuthorityKeyIdentifier)
+    assert cert.issuer == cert.subject
+    cert.verify_directly_issued_by(cert)

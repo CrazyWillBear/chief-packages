@@ -12,6 +12,7 @@ import base64
 import binascii
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import secrets
@@ -24,16 +25,18 @@ import threading
 import time
 import uuid
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from cryptography import x509
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, padding, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDFExpand
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 
 def b64url_encode(data: bytes) -> str:
@@ -209,6 +212,62 @@ def make_register_payload(
     return payload
 
 
+def self_signed_cert(host: str) -> tuple[bytes, bytes]:
+    """A one-day ``(cert_pem, key_pem)`` for the throwaway server: ``bw`` needs TLS."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, host)])
+    now = datetime.now(UTC)
+    ski = x509.SubjectKeyIdentifier.from_public_key(key.public_key())
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=5))
+        .not_valid_after(now + timedelta(days=1))
+        .add_extension(
+            x509.SubjectAlternativeName(
+                [
+                    x509.DNSName(host),
+                    x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
+                ]
+            ),
+            critical=False,
+        )
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=True,
+                content_commitment=False,
+                key_encipherment=False,
+                data_encipherment=False,
+                key_agreement=False,
+                key_cert_sign=True,
+                crl_sign=False,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
+        )
+        .add_extension(
+            x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False
+        )
+        .add_extension(ski, critical=False)
+        .add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_subject_key_identifier(ski),
+            critical=False,
+        )
+        .sign(key, hashes.SHA256())
+    )
+    key_pem = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
+    return cert.public_bytes(serialization.Encoding.PEM), key_pem
+
+
 _VAULTWARDEN = "vaultwarden/server:latest"
 
 _PAGE = b"""<!doctype html><meta charset="utf-8"><title>passkey spike</title>
@@ -259,11 +318,13 @@ def _run(cmd: list[str], label: str, env: dict[str, str] | None = None) -> str:
     return done.stdout.strip()
 
 
-async def _wait_for_http(url: str, timeout: float) -> None:
+async def _wait_for_http(
+    url: str, timeout: float, *, verify: str | bool = True
+) -> None:
     import httpx
 
     deadline = time.monotonic() + timeout
-    async with httpx.AsyncClient(timeout=2) as client:
+    async with httpx.AsyncClient(timeout=2, verify=verify) as client:
         while True:
             try:
                 (await client.get(url)).raise_for_status()
@@ -274,12 +335,12 @@ async def _wait_for_http(url: str, timeout: float) -> None:
                 await asyncio.sleep(0.5)
 
 
-async def _register(vault_url: str, email: str, password: str) -> None:
+async def _register(vault_url: str, email: str, password: str, *, verify: str) -> None:
     """Create the throwaway account via Vaultwarden's two-step registration."""
     import httpx
 
     base = f"{vault_url}/identity/accounts/register"
-    async with httpx.AsyncClient(timeout=30) as client:
+    async with httpx.AsyncClient(timeout=30, verify=verify) as client:
         response = await client.post(
             f"{base}/send-verification-email",
             json={"email": email, "name": "spike", "receiveMarketingEmails": False},
@@ -413,11 +474,18 @@ async def run_spike(chrome: str, bw: list[str], iterations: int) -> dict[str, An
         try:
             step = "vaultwarden"
             port = _free_port()
-            vault_url = f"http://localhost:{port}"
+            vault_url = f"https://localhost:{port}"
+            tls = Path(tmp) / "tls"
+            tls.mkdir()
+            cert_path = tls / "cert.pem"
+            cert_pem, key_pem = self_signed_cert("localhost")
+            cert_path.write_bytes(cert_pem)
+            (tls / "key.pem").write_bytes(key_pem)
             _run(
                 ["docker", "run", "-d", "--rm", "--name", container,
                  "-p", f"127.0.0.1:{port}:80", "-e", "SIGNUPS_ALLOWED=true",
-                 "-e", f"DOMAIN={vault_url}",
+                 "-e", f"DOMAIN={vault_url}", "-v", f"{tls}:/tls:ro",
+                 "-e", 'ROCKET_TLS={certs="/tls/cert.pem",key="/tls/key.pem"}',
                  "-e", "I_REALLY_WANT_VOLATILE_STORAGE=true", _VAULTWARDEN],
                 "docker run",
             )  # fmt: skip
@@ -426,16 +494,17 @@ async def run_spike(chrome: str, bw: list[str], iterations: int) -> dict[str, An
                  "--format", "{{index .RepoDigests 0}}"],
                 "docker image inspect",
             )  # fmt: skip
-            await _wait_for_http(f"{vault_url}/alive", 60)
+            await _wait_for_http(f"{vault_url}/alive", 60, verify=str(cert_path))
 
             step = "register"
             email = f"spike-{suffix}@example.test"
             password = secrets.token_urlsafe(24)
-            await _register(vault_url, email, password)
+            await _register(vault_url, email, password, verify=str(cert_path))
 
             step = "bw login"
             env = {k: v for k, v in os.environ.items() if not k.startswith("BW_")}
             env["BITWARDENCLI_APPDATA_DIR"] = str(Path(tmp) / "bw")
+            env["NODE_EXTRA_CA_CERTS"] = str(cert_path)
 
             def bw_run(label: str, *args: str) -> str:
                 return _run([*bw, *args, "--nointeraction"], f"bw {label}", env)
