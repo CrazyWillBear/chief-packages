@@ -198,3 +198,15 @@ def test_enc_string_rejects_a_bad_mac() -> None:
     payload = make_register_payload("a@b.test", "pw", iterations=1000)
     with pytest.raises(ValueError):
         _dec_enc_string(bytes(64), payload["key"])
+
+
+def test_register_payload_verification_token() -> None:
+    plain = make_register_payload("a@b.test", "pw", iterations=1000)
+    assert "emailVerificationToken" not in plain
+    payload = make_register_payload(
+        "a@b.test", "pw", iterations=1000, email_verification_token="tok"
+    )
+    assert payload["emailVerificationToken"] == "tok"
+    assert set(payload) == set(plain) | {"emailVerificationToken"}
+    for field in ("email", "masterPasswordHash", "kdf", "kdfIterations"):
+        assert payload[field] == plain[field]

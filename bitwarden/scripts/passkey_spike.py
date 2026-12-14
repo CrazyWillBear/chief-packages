@@ -178,9 +178,13 @@ def _dec_enc_string(key64: bytes, s: str) -> bytes:
 
 
 def make_register_payload(
-    email: str, password: str, iterations: int = 600_000
+    email: str,
+    password: str,
+    iterations: int = 600_000,
+    *,
+    email_verification_token: str | None = None,
 ) -> dict[str, Any]:
-    """The body of Vaultwarden's ``POST /identity/accounts/register``."""
+    """The body of Vaultwarden's ``POST /identity/accounts/register/finish``."""
     master = _master_key(password, email, iterations)
     password_hash = hashlib.pbkdf2_hmac("sha256", master, password.encode(), 1, 32)
     user_key = os.urandom(64)
@@ -189,7 +193,7 @@ def make_register_payload(
         serialization.Encoding.DER,
         serialization.PublicFormat.SubjectPublicKeyInfo,
     )
-    return {
+    payload: dict[str, Any] = {
         "email": email,
         "masterPasswordHash": b64_std(password_hash),
         "key": _enc_string(_stretch(master), user_key),
@@ -200,6 +204,9 @@ def make_register_payload(
             "encryptedPrivateKey": _enc_string(user_key, _pkcs8(rsa_key)),
         },
     }
+    if email_verification_token is not None:
+        payload["emailVerificationToken"] = email_verification_token
+    return payload
 
 
 _VAULTWARDEN = "vaultwarden/server:latest"
@@ -265,6 +272,37 @@ async def _wait_for_http(url: str, timeout: float) -> None:
                 if time.monotonic() > deadline:
                     raise
                 await asyncio.sleep(0.5)
+
+
+async def _register(vault_url: str, email: str, password: str) -> None:
+    """Create the throwaway account via Vaultwarden's two-step registration."""
+    import httpx
+
+    base = f"{vault_url}/identity/accounts/register"
+    async with httpx.AsyncClient(timeout=30) as client:
+        response = await client.post(
+            f"{base}/send-verification-email",
+            json={"email": email, "name": "spike", "receiveMarketingEmails": False},
+        )
+        if not response.is_success:
+            raise RuntimeError(f"{response.status_code} {response.text[:500]}")
+        try:
+            token = response.json()
+        except ValueError:
+            token = None
+        if not isinstance(token, str):
+            token = response.text.strip('"')
+
+        payload = make_register_payload(
+            email, password, email_verification_token=token
+        )
+        response = await client.post(f"{base}/finish", json=payload)
+        if response.is_client_error and "key" in response.text.lower():
+            payload["userSymmetricKey"] = payload.pop("key")
+            payload["userAsymmetricKeys"] = payload.pop("keys")
+            response = await client.post(f"{base}/finish", json=payload)
+        if not response.is_success:
+            raise RuntimeError(f"{response.status_code} {response.text[:500]}")
 
 
 async def _one_login(
@@ -364,7 +402,6 @@ def _judge(report: dict[str, Any], iterations: int) -> str:
 async def run_spike(chrome: str, bw: list[str], iterations: int) -> dict[str, Any]:
     """Run the whole spike against throwaway state and return the report."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "playwright/scripts"))
-    import httpx
     from cdp_client import CdpConnection, _json, page_ws_url
 
     report: dict[str, Any] = {"iterations": []}
@@ -396,15 +433,7 @@ async def run_spike(chrome: str, bw: list[str], iterations: int) -> dict[str, An
             step = "register"
             email = f"spike-{suffix}@example.test"
             password = secrets.token_urlsafe(24)
-            async with httpx.AsyncClient(timeout=30) as client:
-                response = await client.post(
-                    f"{vault_url}/identity/accounts/register",
-                    json=make_register_payload(email, password),
-                )
-                if response.is_error:
-                    raise RuntimeError(
-                        f"HTTP {response.status_code}: {response.text[:500]}"
-                    )
+            await _register(vault_url, email, password)
 
             step = "bw login"
             env = {k: v for k, v in os.environ.items() if not k.startswith("BW_")}
@@ -503,7 +532,8 @@ async def run_spike(chrome: str, bw: list[str], iterations: int) -> dict[str, An
                 )
             red = _judge(report, iterations)
         except Exception as exc:  # every failure is a finding, not a crash
-            red = f"{step}: {type(exc).__name__}: {exc}"
+            kind = "" if step == "register" else f"{type(exc).__name__}: "
+            red = f"{step}: {kind}{exc}"
         finally:
             if conn is not None:
                 await conn.close()
