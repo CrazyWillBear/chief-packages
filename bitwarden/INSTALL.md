@@ -1,10 +1,21 @@
 # bitwarden
 
 Not installable yet. This is the broker with `vault_list` and `vault_fill_login` (#27, #28),
-each fill approved with the owner's passkey (#29) or, without HTTPS, a PIN (#30); install lands in #34. Do not install.
+and `vault_create_login` and `vault_rotate` (#32). Each fill, new login and password change is
+approved with the owner's passkey (#29) or, without HTTPS, a PIN (#30); install lands in #34.
+Do not install.
 
 `data/public_suffix_list.dat` is the Public Suffix List (MPL-2.0), copied verbatim from
 https://publicsuffix.org/list/public_suffix_list.dat on 2026-12-14; URI matching reads it.
+
+## New logins and password changes
+
+The broker saves new logins into one shared collection: pass its id as `--collection`.
+Without it `vault_create_login` is refused. The Bitwarden account the broker logs in as
+needs "can edit" on that collection, for new logins and for password changes.
+
+The vault is always written first. A password change keeps the old password in the item's
+password history, so a site that did not take the new one can be fixed by hand.
 
 ## Approvals without HTTPS: PIN (weaker)
 

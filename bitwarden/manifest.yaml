@@ -1,11 +1,12 @@
 name: bitwarden
-description: List the logins shared to chief from Bitwarden and fill them into its browser tab, through a broker that keeps the vault secrets away from the agent.
+description: List the logins shared to chief from Bitwarden, fill them into its browser tab, and create and rotate logins, through a broker that keeps the vault secrets away from the agent.
 dependencies:
   - screening
 mcp_servers:
   # Informational: install (#34) wires the real entry into config.yaml with
   # absolute paths and the BW_BROKER_SOCKET env. It must also set
-  # `session_context: true`, or vault_fill_login and vault_status refuse every call.
+  # `session_context: true`, or vault_fill_login, vault_create_login, vault_rotate
+  # and vault_status refuse every call.
   bitwarden:
     command:
       - .venv/bin/python
