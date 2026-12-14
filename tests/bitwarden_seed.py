@@ -23,6 +23,7 @@ from typing import Any
 import httpx
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, padding, serialization
+from cryptography.hazmat.primitives.asymmetric import padding as asymmetric_padding
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
@@ -104,9 +105,8 @@ def _encrypt(data: bytes, enc_key: bytes, mac_key: bytes) -> str:
     return f"2.{_b64(iv)}|{_b64(ct)}|{_b64(mac)}"
 
 
-def register(base: str, email: str, password: str, cert: Path) -> None:
-    master = _master_key(email, password)
-    user_key = os.urandom(64)
+def _keypair(key: bytes) -> tuple[rsa.RSAPublicKey, dict[str, str]]:
+    """A new RSA pair, and how it is sent: its private half encrypted with ``key``."""
     private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     public_der = private.public_key().public_bytes(
         serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
@@ -116,6 +116,17 @@ def register(base: str, email: str, password: str, cert: Path) -> None:
         serialization.PrivateFormat.PKCS8,
         serialization.NoEncryption(),
     )
+    return private.public_key(), {
+        "publicKey": _b64(public_der),
+        "encryptedPrivateKey": _encrypt(private_der, key[:32], key[32:]),
+    }
+
+
+def register(base: str, email: str, password: str, cert: Path) -> rsa.RSAPublicKey:
+    """A new account; returns the user's public key."""
+    master = _master_key(email, password)
+    user_key = os.urandom(64)
+    public_key, keys = _keypair(user_key)
     # With no mail server, the "verification email" token comes straight back.
     signup = f"{base}/identity/accounts/register"
     verify = trust(cert)
@@ -134,38 +145,68 @@ def register(base: str, email: str, password: str, cert: Path) -> None:
             "name": "E2E",
             "masterPasswordHash": _password_hash(email, password),
             "key": _encrypt(user_key, _expand(master, b"enc"), _expand(master, b"mac")),
-            "keys": {
-                "publicKey": _b64(public_der),
-                "encryptedPrivateKey": _encrypt(
-                    private_der, user_key[:32], user_key[32:]
-                ),
-            },
+            "keys": keys,
             "kdf": 0,
             "kdfIterations": ITERATIONS,
         },
     ).raise_for_status()
+    return public_key
 
 
-def api_key(base: str, email: str, password: str, cert: Path) -> tuple[str, str]:
-    """The account's personal API key, as ``(client_id, client_secret)``."""
-    password_hash = _password_hash(email, password)
-    verify = trust(cert)
+def _bearer(base: str, email: str, password: str, cert: Path) -> dict[str, str]:
+    """The header that signs an API call as this account."""
     token = httpx.post(
         f"{base}/identity/connect/token",
         data={
             "grant_type": "password",
             "username": email,
-            "password": password_hash,
+            "password": _password_hash(email, password),
             "client_id": "cli",
             "scope": "api offline_access",
             "deviceType": "8",
             "deviceIdentifier": str(uuid.uuid4()),
             "deviceName": "e2e-seed",
         },
-        verify=verify,
+        verify=trust(cert),
     )
     token.raise_for_status()
-    auth = {"Authorization": f"Bearer {token.json()['access_token']}"}
+    return {"Authorization": f"Bearer {token.json()['access_token']}"}
+
+
+def create_organization(
+    base: str,
+    email: str,
+    password: str,
+    cert: Path,
+    user_public_key: rsa.RSAPublicKey,
+) -> str:
+    """An organization the account owns, with one collection; returns its id."""
+    org_key = os.urandom(64)
+    oaep = asymmetric_padding.OAEP(
+        mgf=asymmetric_padding.MGF1(hashes.SHA1()), algorithm=hashes.SHA1(), label=None
+    )
+    made = httpx.post(
+        f"{base}/api/organizations",
+        headers=_bearer(base, email, password, cert),
+        verify=trust(cert),
+        json={
+            "name": "E2E Org",
+            "billingEmail": email,
+            "planType": 0,
+            "key": "4." + _b64(user_public_key.encrypt(org_key, oaep)),
+            "collectionName": _encrypt(b"E2E Shared", org_key[:32], org_key[32:]),
+            "keys": _keypair(org_key)[1],
+        },
+    )
+    made.raise_for_status()
+    return str(made.json()["id"])
+
+
+def api_key(base: str, email: str, password: str, cert: Path) -> tuple[str, str]:
+    """The account's personal API key, as ``(client_id, client_secret)``."""
+    password_hash = _password_hash(email, password)
+    verify = trust(cert)
+    auth = _bearer(base, email, password, cert)
     profile = httpx.get(f"{base}/api/accounts/profile", headers=auth, verify=verify)
     profile.raise_for_status()
     secret = httpx.post(
