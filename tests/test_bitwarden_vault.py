@@ -102,9 +102,7 @@ def test_unauthenticated_start_logs_in_unlocks_syncs_lists(tmp_path: Path) -> No
 
 
 @pytest.mark.parametrize("name", ["ca.pem", None])
-def test_ca_cert_reaches_bw_only_when_given(
-    tmp_path: Path, name: str | None
-) -> None:
+def test_ca_cert_reaches_bw_only_when_given(tmp_path: Path, name: str | None) -> None:
     ca_cert = tmp_path / name if name else None
     bw = FakeBw()
     vault = bw_vault.BwVault(
@@ -187,9 +185,7 @@ def test_run_bw_times_out(monkeypatch: pytest.MonkeyPatch) -> None:
 def _credentials_file(tmp_path: Path, mode: int) -> Path:
     path = tmp_path / "credentials.json"
     path.write_text(
-        json.dumps(
-            {"client_id": "i", "client_secret": "s", "master_password": "m"}
-        )
+        json.dumps({"client_id": "i", "client_secret": "s", "master_password": "m"})
     )
     os.chmod(path, mode)
     return path

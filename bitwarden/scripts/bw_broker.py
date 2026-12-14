@@ -87,7 +87,9 @@ async def sync_forever(vault: Syncable, every: float) -> None:
             logger.warning("sync failed")
 
 
-async def _run(socket_path: str, allowed_uid: int, vault: BwVault, every: float) -> None:
+async def _run(
+    socket_path: str, allowed_uid: int, vault: BwVault, every: float
+) -> None:
     server = await serve(socket_path, allowed_uid, vault)
     async with server:
         syncing = asyncio.create_task(sync_forever(vault, every))

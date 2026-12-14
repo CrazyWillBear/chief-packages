@@ -57,9 +57,7 @@ def make_certificate(directory: Path) -> Path:
         .add_extension(x509.BasicConstraints(ca=False, path_length=None), True)
         .add_extension(subject_key, False)
         .add_extension(
-            x509.AuthorityKeyIdentifier.from_issuer_subject_key_identifier(
-                subject_key
-            ),
+            x509.AuthorityKeyIdentifier.from_issuer_subject_key_identifier(subject_key),
             False,
         )
         .sign(key, hashes.SHA256())
@@ -201,8 +199,6 @@ def run_bw(bw: str, appdata: str, *args: str, **extra: str) -> str:
     return done.stdout.strip()
 
 
-def add_login(
-    bw: str, appdata: str, item: dict[str, Any], **extra: str
-) -> None:
+def add_login(bw: str, appdata: str, item: dict[str, Any], **extra: str) -> None:
     payload = _b64(json.dumps(item).encode())
     run_bw(bw, appdata, "create", "item", payload, **extra)

@@ -14,7 +14,8 @@ def _read(data: bytes, eof: bool = True) -> dict[str, str]:
         reader.feed_data(data)
         if eof:
             reader.feed_eof()
-        return await bw_protocol.read_request(reader)
+        request: dict[str, str] = await bw_protocol.read_request(reader)
+        return request
 
     return asyncio.run(go())
 
