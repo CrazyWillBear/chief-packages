@@ -1,0 +1,16 @@
+name: bitwarden
+description: List the logins shared to chief from Bitwarden, through a broker that keeps the vault secrets away from the agent.
+dependencies:
+  - screening
+mcp_servers:
+  # Informational: install (#34) wires the real entry into config.yaml with
+  # absolute paths and the BW_BROKER_SOCKET env.
+  bitwarden:
+    command:
+      - .venv/bin/python
+      - skills/bitwarden/scripts/bw_relay.py
+skills: []
+config_keys:
+  - mcp_servers.bitwarden
+secrets: []
+python_deps: []
