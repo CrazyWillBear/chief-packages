@@ -4,7 +4,8 @@ With an https URL the broker serves it on 127.0.0.1, reached through ``tailscale
 serve --set-path /bitwarden``, so routes answer with and without that prefix. A
 link alone approves nothing: it takes an assertion from an enrolled passkey over
 a single-use challenge made for that request and that choice. With a plain http
-LAN URL there is no passkey: it takes the owner's PIN, which is weaker.
+LAN URL there is no passkey: it takes the owner's PIN, which is weaker, to approve
+and also to list or revoke "always".
 """
 
 from __future__ import annotations
@@ -107,8 +108,14 @@ window.bwApprovePin = async (choice) => {
   el.value = "";
   return post(location.pathname, { choice, pin });
 };
+window.bwListPin = async () => {
+  const pin = document.getElementById("pin").value;
+  const reply = await post(location.pathname, { pin });
+  document.getElementById("list").innerHTML = reply.html;
+};
 window.bwRevoke = async (button) => {
-  await post(location.pathname + "/revoke", { item_id: button.dataset.item });
+  const pin = document.getElementById("pin")?.value;
+  await post(location.pathname + "/revoke", { item_id: button.dataset.item, pin });
   location.reload();
 };
 async function act(run, done) {
@@ -134,6 +141,9 @@ def _html(title: str, body: str, status: int = 200) -> HTMLResponse:
         f"<p id=status></p><script>{SCRIPT}</script>",
         status_code=status,
     )
+
+
+PIN_INPUT = "<p><input id=pin type=password inputmode=numeric autocomplete=off></p>"
 
 
 def _gone(what: str) -> HTMLResponse:
@@ -197,9 +207,7 @@ def build_app(approvals: Approvals, mode: str = PASSKEY) -> Starlette:
             send = "bwApprovePin"
             entry = (
                 "<p>Approved with a PIN, which is weaker than a passkey.</p>"
-                "<p><input id=pin type=password inputmode=numeric autocomplete=off>"
-                "</p>"
-            )
+            ) + PIN_INPUT
         buttons = "".join(
             f"<button onclick=\"act(() => {send}('{choice}'), 'Approved.')\">"
             f"{label}</button>"
@@ -253,24 +261,32 @@ def build_app(approvals: Approvals, mode: str = PASSKEY) -> Starlette:
             raise HTTPException(403, "refused") from None
         return JSONResponse({"ok": True})
 
+    def require_pin(pin: object) -> None:
+        """Refuse unless ``pin`` is the owner's; an empty one costs no try."""
+        if not isinstance(pin, str) or not pin:
+            raise HTTPException(400, "no PIN")
+        try:
+            approvals.check_pin(pin)
+        except ApprovalError as exc:
+            logger.warning("PIN refused: %s", type(exc).__name__)
+            status = 423 if isinstance(exc, PinLocked) else 403
+            raise HTTPException(status, str(exc)) from None
+
     async def approve_pin(request: Request) -> Response:
         body = await _body(request, approvals.origin)
         request_id = request.path_params["id"]
         choice, pin = body.get("choice"), body.get("pin")
         if choice not in (ONCE, ALWAYS):
             raise HTTPException(400, "unknown choice")
-        if not isinstance(pin, str):
-            raise HTTPException(400, "no PIN")
         found = approvals.get(request_id)
         if found is None or found.state != "pending":  # before any try is spent
             raise HTTPException(403, "refused")
+        require_pin(pin)
         try:
-            approvals.check_pin(pin)
             approvals.approve(request_id, choice)
         except ApprovalError as exc:
             logger.warning("approval refused: %s", type(exc).__name__)
-            status = 423 if isinstance(exc, PinLocked) else 403
-            raise HTTPException(status, str(exc)) from None
+            raise HTTPException(403, str(exc)) from None
         return JSONResponse({"ok": True})
 
     def open_token(request: Request) -> str:
@@ -327,7 +343,7 @@ def build_app(approvals: Approvals, mode: str = PASSKEY) -> Starlette:
             raise HTTPException(403, "refused") from None
         return JSONResponse({"ok": True})
 
-    async def standing_page(request: Request) -> Response:
+    def standing_rows() -> str:
         def when(stamp: float | None) -> str:
             if stamp is None:
                 return "never"
@@ -340,10 +356,28 @@ def build_app(approvals: Approvals, mode: str = PASSKEY) -> Starlette:
             "onclick=\"act(() => bwRevoke(this), 'Revoked.')\">Revoke</button></p>"
             for e in approvals.list_standing()
         )
-        return _html("Always approved", rows or "<p>Nothing is always approved.</p>")
+        return rows or "<p>Nothing is always approved.</p>"
+
+    async def standing_page(request: Request) -> Response:
+        if mode != PIN:
+            return _html("Always approved", standing_rows())
+        if approvals.pin_locked():
+            return _html("Always approved", f"<p>{LOCKED}</p>")
+        show = (
+            f"{PIN_INPUT}<button onclick=\"act(() => bwListPin(), '')\">Show</button>"
+            "<div id=list></div>"
+        )
+        return _html("Always approved", show)
+
+    async def standing_list(request: Request) -> Response:
+        body = await _body(request, approvals.origin)
+        require_pin(body.get("pin"))
+        return JSONResponse({"html": standing_rows()})
 
     async def revoke(request: Request) -> Response:
         body = await _body(request, approvals.origin)
+        if mode == PIN:  # the page is on the LAN, where Origin can be forged
+            require_pin(body.get("pin"))
         if not approvals.revoke(str(body.get("item_id"))):
             raise HTTPException(404, "not approved")
         return JSONResponse({"ok": True})
@@ -354,7 +388,10 @@ def build_app(approvals: Approvals, mode: str = PASSKEY) -> Starlette:
         ("POST", "/approvals/revoke", revoke),
     ]
     if mode == PIN:
-        handlers.append(("POST", "/approve/{id}", approve_pin))
+        handlers += [
+            ("POST", "/approve/{id}", approve_pin),
+            ("POST", "/approvals", standing_list),
+        ]
     else:
         handlers += [
             ("POST", "/approve/{id}/options", approve_options),

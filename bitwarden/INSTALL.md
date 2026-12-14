@@ -17,6 +17,8 @@ The broker refuses to start on an http URL with no PIN set.
 It is weaker than a passkey: the PIN crosses the LAN in plain http, so anyone who can
 sniff the network can read it, and anyone who has the link can guess at it.
 
+The "always approved" page (`/approvals`) needs the PIN too, to list and to revoke.
+
 Five wrong PINs in a row lock approvals, even for the right PIN. Anyone who can reach
 the page can cause this on purpose.
 

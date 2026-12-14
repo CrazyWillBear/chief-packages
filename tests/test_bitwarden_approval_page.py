@@ -464,3 +464,48 @@ def test_the_pin_reaches_no_log_or_file(
     for pin in ("123456", "739154"):
         assert pin not in caplog.text
         assert pin.encode() not in files
+
+
+def _post(client: TestClient, path: str, **body: object) -> httpx.Response:
+    reply: httpx.Response = client.post(path, json=body, headers={"Origin": LAN_URL})
+    return reply
+
+
+def _always(approvals: Any) -> None:
+    approvals.approve(approvals.request(*ITEM), bw_approvals.ALWAYS)
+
+
+def test_pin_mode_lists_and_revokes_only_with_the_pin(
+    pin_approvals: Any, pin_client: TestClient
+) -> None:
+    _always(pin_approvals)
+    page = pin_client.get("/approvals").text
+    assert "id=pin type=password" in page
+    assert "Example" not in page and "example.com" not in page
+
+    for path in ("/approvals", "/approvals/revoke"):
+        assert _post(pin_client, path, item_id="id-1").status_code == 400
+        assert _post(pin_client, path, item_id="id-1", pin="").status_code == 400
+        wrong = _post(pin_client, path, item_id="id-1", pin="000000")
+        assert wrong.status_code == 403 and "Example" not in wrong.text
+    assert pin_approvals.standing("id-1")
+
+    listed = _post(pin_client, "/bitwarden/approvals", pin="123456")
+    assert listed.status_code == 200 and "Example" in listed.json()["html"]
+    revoked = _post(pin_client, "/approvals/revoke", item_id="id-1", pin="123456")
+    assert revoked.status_code == 200
+    assert not pin_approvals.standing("id-1")
+
+
+def test_wrong_pins_on_the_standing_list_lock_it(
+    pin_approvals: Any, pin_client: TestClient
+) -> None:
+    _always(pin_approvals)
+    for _ in range(5):
+        assert _post(pin_client, "/approvals", pin="000000").status_code == 403
+    for path in ("/approvals", "/approvals/revoke"):
+        reply = _post(pin_client, path, item_id="id-1", pin="123456")
+        assert reply.status_code == 423
+    assert pin_approvals.standing("id-1")
+    page = pin_client.get("/approvals").text
+    assert bw_approvals.LOCKED in page and "<button" not in page
