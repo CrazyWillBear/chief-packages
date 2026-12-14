@@ -1,0 +1,55 @@
+"""The broker's wire protocol: one bounded JSON line in, one line out."""
+
+from __future__ import annotations
+
+import asyncio
+
+import bw_protocol
+import pytest
+
+
+def _read(data: bytes, eof: bool = True) -> dict[str, str]:
+    async def go() -> dict[str, str]:
+        reader = asyncio.StreamReader(limit=bw_protocol.MAX_REQUEST_BYTES + 1)
+        reader.feed_data(data)
+        if eof:
+            reader.feed_eof()
+        return await bw_protocol.read_request(reader)
+
+    return asyncio.run(go())
+
+
+def test_valid_request_parses() -> None:
+    assert _read(b'{"op":"vault_list"}\n') == {"op": "vault_list"}
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"junk\n",
+        b"\xff\xfe\n",
+        b"[]\n",
+        b'{"op":"nope"}\n',
+        b'{"op":["vault_list"]}\n',
+        b'{"op":"vault_list","extra":1}\n',
+        b"{}\n",
+        b'{"op":"vault_list"}',
+        b"",
+        b"x" * 5000 + b"\n",
+        b'{"op":"vault_list"}' + b" " * 5000 + b"\n",
+        b"[" * 4000 + b"\n",
+    ],
+)
+def test_malformed_request_is_rejected(data: bytes) -> None:
+    with pytest.raises(bw_protocol.BadRequest):
+        _read(data)
+
+
+def test_silent_client_times_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(bw_protocol, "READ_TIMEOUT_SECONDS", 0.05)
+    with pytest.raises(bw_protocol.BadRequest):
+        _read(b"", eof=False)
+
+
+def test_encode_is_one_compact_line() -> None:
+    assert bw_protocol.encode({"a": 1, "b": "x\ny"}) == b'{"a":1,"b":"x\\ny"}\n'
