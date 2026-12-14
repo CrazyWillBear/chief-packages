@@ -19,6 +19,10 @@ and the cookies stay in chief's profile. Depends on `screening`.
   mode 700. Log it only into accounts chief should act in.
 - Chrome's CDP port (127.0.0.1:9322) gives full control of that logged-in
   browser to any process running as this user on the machine.
+- The host answers "which tab is this chief session's?" on the Unix socket
+  `data/playwright/tabs.sock`, which only chief's user can reach unless
+  `TAB_SOCKET_GROUP` names a group that may too. It is for the bitwarden
+  broker, not a tool chief can call.
 - Login links are single-use, 15-minute, tailnet-only. They do not ask for the
   web password (owner-approved posture). Mounting them on the tailnet changes
   the machine's `tailscale serve` config (adds `/browser`).

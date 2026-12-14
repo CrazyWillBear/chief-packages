@@ -184,6 +184,7 @@ def server_entry(root: Path, host: Host) -> dict[str, Any]:
             "WORKSPACE": str(base / "workspace"),
             "CDP_PORT": str(CDP_PORT),
             "VIEWER_PORT": str(VIEWER_PORT),
+            "TAB_SOCKET": str(base / "tabs.sock"),
             "PUBLIC_BASE": host.public_base,
             "PATH": f"{host.node_bin}:/usr/bin:/bin",
         },

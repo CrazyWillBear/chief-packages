@@ -58,7 +58,8 @@ cp "$here/skills/playwright/SKILL.md" "$dst/SKILL.md"
 rm -f "$dst/scripts/login.sh" "$dst/scripts/login.mjs"  # pre-viewer leftovers
 for f in playwright_tools.py browser_host.py browser_pool.py playwright_child.py \
   login_host.py cdp_client.py cdp_input.py chrome_launch.py login_bridge.py \
-  login_sessions.py login_viewer.py login_viewer.html url_policy.py; do
+  login_sessions.py login_viewer.py login_viewer.html url_policy.py \
+  tab_lookup.py; do
   cp "$here/scripts/$f" "$dst/scripts/$f"
 done
 
