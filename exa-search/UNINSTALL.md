@@ -11,7 +11,9 @@
 3. Drop any persisted "always allow" answers for these tools (usually a no-op:
    only approvals given in chat land in this file):
    `uv run python -c "import json,pathlib; p=pathlib.Path('data/gate_approved.json'); p.exists() and p.write_text(json.dumps(sorted(n for n in json.loads(p.read_text()) if not n.startswith('mcp_exa_'))))"`.
-4. Ask the owner whether to delete `secrets/exa_api_key`. Leave it if unsure.
+4. Ask the owner whether to delete `secrets/exa_api_key`. Your shell cannot touch
+   `secrets/`, so if they want it gone it is theirs to do in their own terminal
+   (`rm secrets/exa_api_key`). Leave it if unsure.
 5. Delete the installed skill dir `skills/exa-search/`.
 6. Deregister: `uv run python -m chief.registry_apply exa-search --remove`.
 7. Delete this `UNINSTALL.md` (`data/packages/exa-search/UNINSTALL.md`). Its
