@@ -293,9 +293,7 @@ async def _register(vault_url: str, email: str, password: str) -> None:
         if not isinstance(token, str):
             token = response.text.strip('"')
 
-        payload = make_register_payload(
-            email, password, email_verification_token=token
-        )
+        payload = make_register_payload(email, password, email_verification_token=token)
         response = await client.post(f"{base}/finish", json=payload)
         if response.is_client_error and "key" in response.text.lower():
             payload["userSymmetricKey"] = payload.pop("key")
