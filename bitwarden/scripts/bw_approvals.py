@@ -1,0 +1,387 @@
+#!/usr/bin/env python3
+"""The broker's approvals: fill requests, standing grants, passkeys, audit log.
+
+Everything lives in one directory only the broker user can reach: ``state.json``
+(written by the broker), ``enroll.json`` (written by ``enroll``, which install
+runs as the broker user) and ``audit.jsonl``. Every method is synchronous, so
+the socket and the approval page, on one event loop, never interleave.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import sys
+import tempfile
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Literal
+from urllib.parse import urlsplit
+
+ONCE, ALWAYS = "once", "always"
+REQUEST_SECONDS = 600  # to approve, and again from approval to use
+ALWAYS_SECONDS = 60 * 86400
+ENROLL_SECONDS = 900
+PRUNE_SECONDS = 1800  # after creation, a request record is dropped
+
+UNKNOWN = "no such approval request, or it has expired; ask again"
+USED = "this approval was already used; ask again"
+
+
+class ApprovalError(Exception):
+    """Why an approval cannot be used; safe to show."""
+
+
+@dataclass(frozen=True)
+class Request:
+    id: str
+    item_id: str
+    item: str
+    site: str
+    session: str
+    action: str
+    created: float
+    state: str  # pending, approved or used
+    choice: str | None
+    approved_at: float | None
+
+
+@dataclass(frozen=True)
+class Passkey:
+    id: bytes
+    public_key: bytes
+    sign_count: int
+
+
+def _b64(data: bytes) -> str:
+    return base64.b64encode(data).decode()
+
+
+def _digest(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+class Approvals:
+    def __init__(
+        self, directory: Path, url: str, clock: Callable[[], float] = time.time
+    ) -> None:
+        st = directory.stat()
+        if st.st_mode & 0o077 or st.st_uid != os.geteuid():
+            raise PermissionError(f"{directory} must be owned by the broker, mode 0700")
+        self._directory = directory
+        self._url = url.rstrip("/")
+        self._clock = clock
+
+    @property
+    def origin(self) -> str:
+        """What a browser on the approval page sends as ``Origin``."""
+        parts = urlsplit(self._url)
+        netloc = parts.netloc.lower()
+        if parts.port == {"https": 443, "http": 80}.get(parts.scheme):
+            netloc = netloc.rpartition(":")[0]
+        return f"{parts.scheme}://{netloc}"
+
+    @property
+    def rp_id(self) -> str:
+        return str(urlsplit(self._url).hostname)
+
+    def link(self, request_id: str) -> str:
+        return f"{self._url}/approve/{request_id}"
+
+    def enroll_link(self, token: str) -> str:
+        return f"{self._url}/enroll/{token}"
+
+    def revoke_link(self) -> str:
+        return f"{self._url}/approvals"
+
+    def _write(self, name: str, data: dict[str, Any]) -> None:
+        fd, tmp = tempfile.mkstemp(dir=self._directory, prefix=".tmp-")  # 0600
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self._directory / name)
+        finally:
+            Path(tmp).unlink(missing_ok=True)
+
+    def _read(self, name: str) -> dict[str, Any] | None:
+        try:
+            text = (self._directory / name).read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        data: dict[str, Any] = json.loads(text)
+        return data
+
+    def _load(self) -> dict[str, Any]:
+        return self._read("state.json") or {
+            "passkeys": {},
+            "requests": {},
+            "standing": {},
+        }
+
+    def _save(self, state: dict[str, Any]) -> None:
+        oldest = self._clock() - PRUNE_SECONDS
+        state["requests"] = {
+            key: r for key, r in state["requests"].items() if r["created"] >= oldest
+        }
+        self._write("state.json", state)
+
+    def _live(self, state: dict[str, Any], request_id: str) -> dict[str, Any] | None:
+        record: dict[str, Any] | None = state["requests"].get(request_id)
+        if record is None:
+            return None
+        since = record["approved_at"] or record["created"]
+        if record["state"] != "used" and self._clock() - since > REQUEST_SECONDS:
+            return None
+        return record
+
+    def _need(
+        self, state: dict[str, Any], request_id: str, wanted: str
+    ) -> dict[str, Any]:
+        """The live record in state ``wanted``."""
+        record = self._live(state, request_id)
+        if record is None:
+            raise ApprovalError(UNKNOWN)
+        if record["state"] != wanted:
+            if record["state"] == "used":
+                raise ApprovalError(USED)
+            raise ApprovalError(f"this approval request is {record['state']}")
+        return record
+
+    @staticmethod
+    def _as_request(request_id: str, record: dict[str, Any]) -> Request:
+        fields = {k: v for k, v in record.items() if k != "challenge"}
+        return Request(id=request_id, **fields)
+
+    def request(
+        self,
+        item_id: str,
+        item: str,
+        site: str,
+        session: str,
+        action: str = "fill_login",
+    ) -> str:
+        state = self._load()
+        request_id = secrets.token_urlsafe(18)
+        state["requests"][request_id] = {
+            "item_id": item_id,
+            "item": item,
+            "site": site,
+            "session": session,
+            "action": action,
+            "created": self._clock(),
+            "state": "pending",
+            "choice": None,
+            "approved_at": None,
+        }
+        self._save(state)
+        self.audit(
+            "requested",
+            item=item,
+            item_id=item_id,
+            site=site,
+            session=session,
+            approval=None,
+        )
+        return request_id
+
+    def get(self, request_id: str) -> Request | None:
+        record = self._live(self._load(), request_id)
+        return None if record is None else self._as_request(request_id, record)
+
+    def status(self, request_id: str, session: str) -> Literal["pending", "approved"]:
+        request = self.get(request_id)
+        if request is None or request.session != session:
+            raise ApprovalError(UNKNOWN)
+        if request.state == "used":
+            raise ApprovalError(USED)
+        return "pending" if request.state == "pending" else "approved"
+
+    def claim(self, request_id: str, session: str) -> Request:
+        """Spend an approved request; it cannot be claimed again."""
+        state = self._load()
+        record = self._live(state, request_id)
+        if record is None or record["session"] != session:
+            raise ApprovalError(UNKNOWN)
+        record = self._need(state, request_id, "approved")
+        record["state"] = "used"
+        self._save(state)
+        return self._as_request(request_id, record)
+
+    def set_challenge(self, request_id: str, choice: str, challenge: bytes) -> None:
+        state = self._load()
+        record = self._need(state, request_id, "pending")
+        record["challenge"] = {"choice": choice, "bytes": _b64(challenge)}
+        self._save(state)
+
+    def take_challenge(self, request_id: str, choice: str) -> bytes:
+        """The challenge made for ``choice``; any attempt spends it."""
+        state = self._load()
+        record = self._need(state, request_id, "pending")
+        challenge = record.pop("challenge", None)
+        self._save(state)
+        if challenge is None or challenge["choice"] != choice:
+            raise ApprovalError("no challenge was issued for this choice")
+        return base64.b64decode(challenge["bytes"])
+
+    def approve(self, request_id: str, choice: str) -> None:
+        if choice not in (ONCE, ALWAYS):
+            raise ApprovalError("unknown choice")
+        state = self._load()
+        record = self._need(state, request_id, "pending")
+        now = self._clock()
+        record.update(state="approved", choice=choice, approved_at=now)
+        if choice == ALWAYS:
+            state["standing"][record["item_id"]] = {
+                "item": record["item"],
+                "site": record["site"],
+                "approved": now,
+                "last_used": None,
+            }
+        self._save(state)
+        self.audit(
+            "approved",
+            item=record["item"],
+            item_id=record["item_id"],
+            site=record["site"],
+            session=record["session"],
+            approval=choice,
+        )
+
+    def _standing(self, entry: dict[str, Any]) -> bool:
+        return bool(self._clock() - entry["approved"] < ALWAYS_SECONDS)
+
+    def standing(self, item_id: str) -> bool:
+        entry = self._load()["standing"].get(item_id)
+        return entry is not None and self._standing(entry)
+
+    def use_standing(self, item_id: str) -> None:
+        state = self._load()
+        state["standing"][item_id]["last_used"] = self._clock()
+        self._save(state)
+
+    def list_standing(self) -> list[dict[str, Any]]:
+        return [
+            {"item_id": item_id, **entry}
+            for item_id, entry in self._load()["standing"].items()
+            if self._standing(entry)
+        ]
+
+    def revoke(self, item_id: str) -> bool:
+        state = self._load()
+        entry = state["standing"].pop(item_id, None)
+        if entry is None:
+            return False
+        state["requests"] = {  # an "always" not yet used goes with the grant
+            key: r
+            for key, r in state["requests"].items()
+            if (r["item_id"], r["choice"]) != (item_id, ALWAYS)
+        }
+        self._save(state)
+        self.audit(
+            "revoked",
+            item=entry["item"],
+            item_id=item_id,
+            site=entry["site"],
+            session=None,
+            approval=ALWAYS,
+        )
+        return True
+
+    def audit(
+        self,
+        event: str,
+        *,
+        item: str,
+        item_id: str,
+        site: str,
+        session: str | None,
+        approval: str | None,
+    ) -> None:
+        line = json.dumps(
+            {
+                "time": datetime.fromtimestamp(self._clock(), UTC).isoformat(),
+                "event": event,
+                "item": item,
+                "item_id": item_id,
+                "site": site,
+                "session": session,
+                "approval": approval,
+            }
+        )
+        fd = os.open(
+            self._directory / "audit.jsonl",
+            os.O_WRONLY | os.O_APPEND | os.O_CREAT,
+            0o600,
+        )
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+
+    def passkeys(self) -> list[Passkey]:
+        return [
+            Passkey(
+                base64.b64decode(cred_id),
+                base64.b64decode(entry["public_key"]),
+                entry["sign_count"],
+            )
+            for cred_id, entry in self._load()["passkeys"].items()
+        ]
+
+    def new_enrollment(self) -> str:
+        """A token that adds one passkey; only its hash is stored."""
+        token = secrets.token_urlsafe(24)
+        self._write(
+            "enroll.json",
+            {"sha256": _digest(token), "expires": self._clock() + ENROLL_SECONDS},
+        )
+        return token
+
+    def enrollment_open(self, token: str) -> bool:
+        entry = self._read("enroll.json")
+        return (
+            entry is not None
+            and hmac.compare_digest(entry["sha256"], _digest(token))
+            and self._clock() <= entry["expires"]
+        )
+
+    def add_passkey(self, token: str, passkey: Passkey) -> None:
+        if not self.enrollment_open(token):
+            raise ApprovalError("this enrolment link was already used or has expired")
+        (self._directory / "enroll.json").unlink()  # spent before anything is kept
+        state = self._load()
+        state["passkeys"][_b64(passkey.id)] = {
+            "public_key": _b64(passkey.public_key),
+            "sign_count": passkey.sign_count,
+        }
+        self._save(state)
+
+    def set_sign_count(self, cred_id: bytes, count: int) -> None:
+        state = self._load()
+        state["passkeys"][_b64(cred_id)]["sign_count"] = count
+        self._save(state)
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="bitwarden approvals")
+    enroll = parser.add_subparsers(dest="command", required=True).add_parser(
+        "enroll", help="print a one-time link that adds a passkey"
+    )
+    enroll.add_argument("--dir", required=True, type=Path)
+    enroll.add_argument("--url", required=True)
+    args = parser.parse_args(argv)
+    approvals = Approvals(args.dir, args.url)
+    print(approvals.enroll_link(approvals.new_enrollment()))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
