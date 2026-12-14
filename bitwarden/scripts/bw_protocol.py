@@ -13,7 +13,10 @@ from typing import Any
 MAX_REQUEST_BYTES = 4096
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 READ_TIMEOUT_SECONDS = 5
-OPS = frozenset({"vault_list"})
+OPS: dict[str, frozenset[str]] = {  # op -> exactly the keys its request has
+    "vault_list": frozenset({"op"}),
+    "vault_fill_login": frozenset({"op", "item", "session"}),
+}
 
 
 class BadRequest(Exception):
@@ -37,12 +40,16 @@ async def read_request(reader: asyncio.StreamReader) -> dict[str, str]:
         request = json.loads(line.decode("utf-8"))
     except (ValueError, RecursionError):
         raise BadRequest("request is not UTF-8 JSON") from None
-    if not isinstance(request, dict) or set(request) != {"op"}:
-        raise BadRequest('expected exactly {"op": ...}')
-    op = request["op"]
+    if not isinstance(request, dict):
+        raise BadRequest("expected a JSON object")
+    op = request.get("op")
     if not isinstance(op, str) or op not in OPS:
         raise BadRequest("unknown op")
-    return {"op": op}
+    if set(request) != OPS[op]:
+        raise BadRequest(f"{op} takes exactly {', '.join(sorted(OPS[op]))}")
+    if not all(isinstance(v, str) and v for v in request.values()):
+        raise BadRequest("every value must be a non-empty string")
+    return request
 
 
 def encode(obj: dict[str, Any]) -> bytes:
