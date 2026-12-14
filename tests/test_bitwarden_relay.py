@@ -12,7 +12,9 @@ from collections.abc import Iterator
 from typing import Any
 
 import bw_broker
+import bw_match
 import bw_relay
+import bw_vault
 import pytest
 from mcp import types
 from mcp.shared.memory import create_connected_server_and_client_session
@@ -20,9 +22,26 @@ from mcp.shared.memory import create_connected_server_and_client_session
 ITEMS = [{"name": "Example", "sites": ["https://example.com"], "username": "alice"}]
 
 
+LOGIN = bw_vault.Login(
+    "Example", "alice", "pw-SECRET", (bw_match.ItemUri("https://example.com"),)
+)
+
+
 class FakeVault:
     async def list_items(self) -> list[dict[str, Any]]:
         return ITEMS
+
+    async def login(self, name: str) -> Any:
+        return LOGIN
+
+
+class FakeFill:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, Any]] = []
+
+    async def __call__(self, session: str, login: Any) -> str:
+        self.calls.append((session, login))
+        return "logged_in"
 
 
 @pytest.fixture
@@ -59,13 +78,13 @@ def _call(
     return asyncio.run(go())
 
 
-def test_the_only_tool_is_vault_list() -> None:
+def test_the_tools_are_vault_list_and_vault_fill_login() -> None:
     async def go() -> list[str]:
         server = bw_relay.build_server("/nowhere")
         async with create_connected_server_and_client_session(server) as client:
             return [t.name for t in (await client.list_tools()).tools]
 
-    assert asyncio.run(go()) == ["vault_list"]
+    assert asyncio.run(go()) == ["vault_list", "vault_fill_login"]
 
 
 def test_vault_list_round_trips(socket_path: str) -> None:
@@ -105,3 +124,39 @@ def test_no_socket_configured() -> None:
 def test_unknown_tool() -> None:
     result = _call("/nowhere", name="vault_get_password")
     assert result.isError
+
+
+def _fill(
+    path: str, fill: FakeFill, meta: dict[str, Any] | None
+) -> types.CallToolResult:
+    async def go() -> types.CallToolResult:
+        broker = await bw_broker.serve(path, os.getuid(), FakeVault(), fill)
+        try:
+            server = bw_relay.build_server(path)
+            async with create_connected_server_and_client_session(server) as client:
+                return await client.call_tool(
+                    "vault_fill_login", {"item": "Example"}, meta=meta
+                )
+        finally:
+            broker.close()
+
+    return asyncio.run(go())
+
+
+def test_a_fill_goes_to_the_calling_session(socket_path: str) -> None:
+    fill = FakeFill()
+    result = _fill(socket_path, fill, {"chief/thread": "s1"})
+    assert not result.isError, _text(result)
+    assert _text(result) == "logged_in"
+    assert fill.calls == [("s1", LOGIN)]
+
+
+@pytest.mark.parametrize("meta", [None, {"chief/thread": ""}])
+def test_a_fill_without_a_session_is_refused(
+    socket_path: str, meta: dict[str, Any] | None
+) -> None:
+    fill = FakeFill()
+    result = _fill(socket_path, fill, meta)
+    assert result.isError
+    assert "session" in _text(result)
+    assert fill.calls == []

@@ -3,7 +3,8 @@
 
 It holds no secrets and makes no decisions: each tool call is one request to the
 broker's socket (``BW_BROKER_SOCKET``), and the broker decides what comes back.
-stdout belongs to the MCP protocol.
+A fill also names the calling chief session (the ``chief/thread`` request meta),
+so the broker can find its browser tab. stdout belongs to the MCP protocol.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from mcp import types
 from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 
-TIMEOUT_SECONDS = 90  # longer than the broker's own wait on ``bw``
+TIMEOUT_SECONDS = 180  # longer than the broker's own waits on ``bw`` and a fill
 
 VAULT_LIST_TOOL = types.Tool(
     name="vault_list",
@@ -28,6 +29,30 @@ VAULT_LIST_TOOL = types.Tool(
         "Never returns passwords or other secret values."
     ),
     inputSchema={"type": "object", "properties": {}},
+)
+VAULT_FILL_LOGIN_TOOL = types.Tool(
+    name="vault_fill_login",
+    description=(
+        "Log in on the page open in this session's browser tab with a shared "
+        "login. The broker checks the page's site against the item's sites, "
+        "fills username and password and submits, all in one step. Returns "
+        "logged_in, needs_code (type the 2FA code into the page), push_prompt "
+        "(tell the owner to approve), or an error. Never returns the password."
+    ),
+    inputSchema={
+        "type": "object",
+        "properties": {
+            "item": {
+                "type": "string",
+                "description": "the item name as vault_list shows it",
+            }
+        },
+        "required": ["item"],
+    },
+)
+NO_SESSION = (
+    "error: vault_fill_login needs the calling chief session (set "
+    "session_context: true on the bitwarden server)"
 )
 NO_BROKER = "error: the bitwarden broker is not running (no socket at {path})"
 NO_ANSWER = "error: the bitwarden broker did not answer"
@@ -78,23 +103,38 @@ def _result(text: str, is_error: bool = False) -> types.CallToolResult:
 
 def build_server(socket_path: str | None) -> Server[Any, Any]:
     server: Server[Any, Any] = Server("bitwarden")
+    tools = [VAULT_LIST_TOOL, VAULT_FILL_LOGIN_TOOL]
+
+    def calling_thread() -> str | None:
+        meta = server.request_context.meta
+        extra = (meta.model_extra if meta is not None else None) or {}
+        return str(extra.get("chief/thread") or "") or None
 
     @server.list_tools()
     async def _list_tools() -> list[types.Tool]:
-        return [VAULT_LIST_TOOL]
+        return tools
 
     @server.call_tool(validate_input=False)
     async def _call_tool(
         name: str, arguments: dict[str, Any] | None
     ) -> types.CallToolResult:
-        if name != VAULT_LIST_TOOL.name:
+        if name not in {tool.name for tool in tools}:
             return _result(UNKNOWN_TOOL.format(name=name), is_error=True)
         if socket_path is None:
             return _result(NO_SOCKET, is_error=True)
-        reply = await relay(socket_path, {"op": "vault_list"})
-        if reply.get("ok") is True:
-            return _result(json.dumps({"items": reply["items"]}))
-        return _result(str(reply.get("error", NO_ANSWER)), is_error=True)
+        request = {"op": name}
+        if name == VAULT_FILL_LOGIN_TOOL.name:
+            thread = calling_thread()
+            if thread is None:  # never guess whose tab to fill
+                return _result(NO_SESSION, is_error=True)
+            request["item"] = str((arguments or {}).get("item", ""))
+            request["session"] = thread
+        reply = await relay(socket_path, request)
+        if reply.get("ok") is not True:
+            return _result(str(reply.get("error", NO_ANSWER)), is_error=True)
+        if name == VAULT_FILL_LOGIN_TOOL.name:
+            return _result(str(reply["status"]))
+        return _result(json.dumps({"items": reply["items"]}))
 
     return server
 
