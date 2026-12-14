@@ -1,6 +1,7 @@
 """The whole slice against a real Vaultwarden and the real ``bw``:
 MCP client -> relay -> broker process -> ``bw`` -> server (over HTTPS), and for
-fills -> tab lookup -> a headless Chrome tab on a local site.
+fills -> tab lookup -> a headless Chrome tab on a local site, after the owner
+approves on the broker's page with a virtual passkey.
 
 Needs docker, ``bw`` (``npm i -g @bitwarden/cli``) and Google Chrome. Without
 them the tests skip; with ``BITWARDEN_E2E_REQUIRED=1`` they fail instead. The
@@ -25,11 +26,13 @@ from typing import Any
 
 import bitwarden_seed
 import bitwarden_site
+import bw_approvals
 import bw_relay
 import cdp_client
 import httpx
 import pytest
 import tab_lookup
+from bitwarden_passkey import Phone
 from conftest import repo_root
 from mcp import types
 from mcp.shared.memory import create_connected_server_and_client_session
@@ -246,11 +249,39 @@ def chrome_port() -> Iterator[int]:
         yield port
 
 
+@dataclass
+class Approving:
+    """Where the fill broker keeps approvals and serves its page."""
+
+    directory: Path
+    port: int
+
+    @property
+    def url(self) -> str:
+        return f"http://localhost:{self.port}"
+
+
 @pytest.fixture(scope="module")
-def fill_broker(server: Server, workdir: Path, chrome_port: int) -> Iterator[str]:
-    tabs = ("--tab-socket", str(workdir / "tabs.sock"))
-    cdp = ("--cdp-port", str(chrome_port))
-    yield from _broker(server, workdir, "fill", os.getuid(), *tabs, *cdp)
+def approving(workdir: Path) -> Approving:
+    directory = workdir / "approvals"
+    directory.mkdir()
+    directory.chmod(0o700)
+    return Approving(directory, bitwarden_site._free_port())
+
+
+@pytest.fixture(scope="module")
+def fill_broker(
+    server: Server, workdir: Path, chrome_port: int, approving: Approving
+) -> Iterator[str]:
+    flags = (
+        ("--tab-socket", str(workdir / "tabs.sock")),
+        ("--cdp-port", str(chrome_port)),
+        ("--approvals", str(approving.directory)),
+        ("--approval-url", approving.url),
+        ("--approval-port", str(approving.port)),
+    )
+    extra = [part for flag in flags for part in flag]
+    yield from _broker(server, workdir, "fill", os.getuid(), *extra)
 
 
 @dataclass
@@ -265,8 +296,14 @@ class Browser:
     def url(self, page: str, host: str = "127.0.0.1") -> str:
         return f"http://{host}:{self.site.port}{page}"
 
-    def fill(self, url: str, meta: dict[str, Any] | None) -> tuple[bool, str]:
-        """Open ``url`` in session s1's tab and call ``vault_fill_login``."""
+    def fill(
+        self,
+        url: str,
+        meta: dict[str, Any] | None,
+        tool: str = "vault_fill_login",
+        arguments: dict[str, str] | None = None,
+    ) -> tuple[bool, str]:
+        """Open ``url`` in session s1's tab and call ``tool``."""
 
         async def go() -> types.CallToolResult:
             target = await cdp_client.create_tab(self.port, url)
@@ -275,7 +312,7 @@ class Browser:
                 relay = bw_relay.build_server(self.broker)
                 async with create_connected_server_and_client_session(relay) as client:
                     return await client.call_tool(
-                        "vault_fill_login", {"item": "E2E Site"}, meta=meta
+                        tool, arguments or {"item": "E2E Site"}, meta=meta
                     )
             finally:
                 await listener.close()
@@ -348,6 +385,49 @@ def test_bad_requests_are_rejected(broker: str, data: bytes) -> None:
     reply = _raw(broker, data)
     assert reply["ok"] is False
     assert reply["error"].startswith("error: bad request: ")
+
+
+def _owner_approves_always(chrome_port: int, approving: Approving, link: str) -> None:
+    """Enrol a passkey on the broker's page, then approve ``link`` with it."""
+
+    async def go() -> None:
+        phone = await Phone.open(chrome_port)
+        try:
+            approvals = bw_approvals.Approvals(approving.directory, approving.url)
+            token = approvals.new_enrollment()  # what install runs as the broker
+            await phone.visit(approvals.enroll_link(token))
+            await phone.run("bwEnroll()")
+            await phone.visit(link)
+            await phone.run("bwApprove('always')")
+        finally:
+            await phone.close()
+
+    asyncio.run(go())
+
+
+def test_a_fill_waits_for_the_owners_passkey(
+    browser: Browser, chrome_port: int, approving: Approving
+) -> None:
+    url = browser.url("/login")
+    is_error, text = browser.fill(url, SESSION)
+    assert not is_error, text
+    assert text.startswith("pending: "), text
+    link = text.partition("approve at ")[2].partition(",")[0]
+    request_id = text.rpartition(" ")[2]
+    assert link == f"{approving.url}/approve/{request_id}"
+    assert browser.site.posts == []
+
+    _owner_approves_always(chrome_port, approving, link)
+    assert browser.site.posts == []
+
+    done = browser.fill(url, SESSION, "vault_status", {"id": request_id})
+    assert done == (False, "logged_in")
+    assert browser.posted_passwords() == ["/session"]
+
+    audit = (approving.directory / "audit.jsonl").read_text()
+    for expected in ("E2E Site", "s1", "always"):
+        assert expected in audit
+    assert not any(secret in audit for secret in (*SECRETS, PASSWORD))
 
 
 @pytest.mark.parametrize(
