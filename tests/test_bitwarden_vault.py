@@ -190,6 +190,17 @@ def test_a_locked_vault_is_unlocked_again(tmp_path: Path) -> None:
     asyncio.run(go())
 
 
+def test_items_for_check_gives_only_type_and_organization(tmp_path: Path) -> None:
+    bw = FakeBw()
+    bw.items = [{**LOGIN_ITEM, "organizationId": "org-1"}, CARD_ITEM]
+    items = asyncio.run(_vault(bw, Clock(), tmp_path).items_for_check())
+    assert items == [
+        {"type": 1, "organizationId": "org-1"},
+        {"type": 3, "organizationId": None},
+    ]
+    assert bw.commands() == ["status", "config", "login", "unlock", "sync", "list"]
+
+
 def test_login_returns_the_named_login_and_hides_its_password(
     tmp_path: Path,
 ) -> None:

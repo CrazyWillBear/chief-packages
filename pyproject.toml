@@ -90,7 +90,7 @@ module = [
     "browser_pool", "playwright_child", "login_host", "url_policy", "exa_wire",
     "bw_protocol", "bw_peer", "bw_vault", "bw_broker", "bw_relay",
     "bw_match", "bw_fill", "bw_approvals", "bw_approval_page", "bw_run", "bw_passkey",
-    "tab_lookup", "passkey_spike",
+    "tab_lookup", "passkey_spike", "bw_install",
 ]
 ignore_missing_imports = true
 

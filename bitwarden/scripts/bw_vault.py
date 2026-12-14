@@ -315,6 +315,15 @@ class BwVault:
             await self.ensure_unlocked()
             return summarize(await self._items())
 
+    async def items_for_check(self) -> list[dict[str, Any]]:
+        """Each item's type and organization, for install's main-vault warning."""
+        async with self._lock:
+            await self.ensure_unlocked()
+            return [
+                {"type": i.get("type"), "organizationId": i.get("organizationId")}
+                for i in await self._items()
+            ]
+
     async def _named_item(self, name: str) -> dict[str, Any]:
         """The one shared login item called exactly ``name``. Hold the lock."""
 

@@ -1,0 +1,8 @@
+{
+  "name": "chief-bitwarden-cli",
+  "version": "0.0.0",
+  "private": true,
+  "dependencies": {
+    "@bitwarden/cli": "2026.11.2"
+  }
+}
