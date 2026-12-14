@@ -14,6 +14,11 @@ One process, supervised by chief as the stdio MCP server ``playwright``
 - adds ``login_link(url)`` and serves its phone viewer on 127.0.0.1
   (``tailscale serve`` mounts it on the tailnet at ``/browser``).
 
+It also answers "which tab is this session's?" on a Unix socket
+(``tab_lookup``) for the bitwarden broker — not an MCP tool, so chief cannot
+ask. Only this user can connect, unless ``TAB_SOCKET_GROUP`` names a group
+that may too.
+
 Config comes from env (wired by ``playwright_tools.py wire``). stdout belongs
 to the MCP protocol, so logging goes to stderr and uvicorn's access log is off.
 Importing this module starts nothing; ``main`` does, and ``build_server`` is
@@ -29,6 +34,7 @@ import sys
 from pathlib import Path
 from typing import Any, Protocol
 
+import tab_lookup
 import uvicorn
 from browser_pool import (
     BLOCKED,
@@ -63,6 +69,8 @@ SPEC = ChildSpec(
     workspace=os.environ.get("WORKSPACE", "data/playwright/workspace"),
     path=os.environ.get("PATH", "/usr/bin:/bin"),
 )
+TAB_SOCKET = Path(os.environ.get("TAB_SOCKET", "data/playwright/tabs.sock"))
+TAB_SOCKET_GROUP = os.environ.get("TAB_SOCKET_GROUP") or None
 REAP_EVERY_SECONDS = 60
 UNSCOPED = "_unscoped"  # a call with no chief session (not opted in / CLI)
 # Forwarded tools whose argument is a URL the browser will load. (The pinned
@@ -89,6 +97,16 @@ class Pool(Protocol):
 
 class Login(Protocol):
     async def login_link(self, url: str) -> str: ...
+
+
+class Tabs(Protocol):
+    def target_of(self, thread: str) -> str | None: ...
+
+
+def session_tab(pool: Tabs, thread: str) -> str | None:
+    """The CDP target id of ``thread``'s tab. Never the unscoped one: it is
+    shared by every call without a session, so it is nobody's."""
+    return None if thread == UNSCOPED else pool.target_of(thread)
 
 
 def _text(text: str, error: bool = False) -> types.CallToolResult:
@@ -208,6 +226,9 @@ async def main() -> None:
     finally:
         await probe.close()
     server = build_server(pool, login, tools)
+    lookups = await tab_lookup.serve(
+        TAB_SOCKET, lambda t: session_tab(pool, t), TAB_SOCKET_GROUP
+    )
     app = build_app(
         login.store, login.open_session, secure_cookie=PUBLIC_BASE.startswith("https")
     )
@@ -239,6 +260,9 @@ async def main() -> None:
     await asyncio.wait([stdio, background[0]], return_when=asyncio.FIRST_COMPLETED)
     viewer.should_exit = True
     await pool.close_all()
+    lookups.close()
+    await lookups.wait_closed()
+    TAB_SOCKET.unlink(missing_ok=True)
     for task in [stdio, *background]:
         task.cancel()
     await asyncio.gather(stdio, *background, return_exceptions=True)

@@ -163,6 +163,27 @@ def test_never_tools_are_hidden_and_refused() -> None:
     assert pool.calls == []
 
 
+def test_the_tool_list_offers_no_tab_lookup() -> None:
+    # The session→tab lookup is a local socket for the broker: chief must not
+    # be able to ask about another session's tab.
+    async def scenario(client: Any, pool: FakePool, login: FakeLogin) -> list[str]:
+        return [t.name for t in (await client.list_tools()).tools]
+
+    names, _, _ = _run(scenario)
+    assert [n for n in names if "tab" in n or "lookup" in n] == ["browser_tabs"]
+    offered = [t.name for t in TOOLS if t.name != "browser_run_code_unsafe"]
+    assert names == [*offered, "login_link"]
+
+
+def test_the_lookup_never_answers_for_unscoped_calls() -> None:
+    class Pool:
+        def target_of(self, thread: str) -> str | None:
+            return f"T-{thread}"
+
+    assert browser_host.session_tab(Pool(), "A") == "T-A"
+    assert browser_host.session_tab(Pool(), browser_host.UNSCOPED) is None
+
+
 @pytest.mark.parametrize(
     "url",
     [
