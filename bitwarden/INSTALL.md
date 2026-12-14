@@ -11,8 +11,8 @@ secret in the environment variable `var`.
 
 - The value is the item's password, or with `field` a custom field of type *hidden*.
 - The command runs as chief, through `/bin/sh -c`, in the relay's working directory.
-- A "once" approval covers that exact command. "Always" (60 days) covers **any** command for
-  that item, and is separate from "always" for filling the login: neither grants the other.
+- A "once" approval covers that exact command. "Always" (60 days) covers **any** command with
+  that item's password or hidden fields, and is separate from "always" for filling the login: neither grants the other.
 - The command is killed, with its process group, after 120 s. Output is capped at 32 KiB per
   stream. The whole request, command included, must fit in 4 KiB.
 

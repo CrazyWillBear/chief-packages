@@ -178,6 +178,12 @@ def build_app(approvals: Approvals) -> Starlette:
         if found.action == RUN:
             title = "Approve a command?"
             secret = f"hidden field {found.field}" if found.field else "password"
+            always = "Always, any command (60 days)"
+            note = (
+                "<p><b>Once</b> runs only the command above. <b>Always</b> lets chief "
+                "run any command, not only this one, with this item's password or "
+                "any of its hidden fields, for 60 days without asking you.</p>"
+            )
             shown = [
                 ("Item", found.item),
                 ("Secret", secret),
@@ -186,6 +192,7 @@ def build_app(approvals: Approvals) -> Starlette:
             ]
         else:
             title = "Approve a login?"
+            always, note = "Always (60 days)", ""
             shown = [("Item", found.item), ("Site", found.site)]
         shown += [
             ("Chat session", found.session),
@@ -199,9 +206,9 @@ def build_app(approvals: Approvals) -> Starlette:
         buttons = "".join(
             f"<button onclick=\"act(() => bwApprove('{choice}'), 'Approved.')\">"
             f"{label}</button>"
-            for choice, label in ((ONCE, "Once"), (ALWAYS, "Always (60 days)"))
+            for choice, label in ((ONCE, "Once"), (ALWAYS, always))
         )
-        return _html(title, rows + buttons)
+        return _html(title, rows + note + buttons)
 
     async def approve_options(request: Request) -> Response:
         body = await _body(request, approvals.origin)

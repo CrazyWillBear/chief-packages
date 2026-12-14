@@ -374,6 +374,17 @@ def test_the_page_shows_what_a_run_will_do(
     ):
         assert shown in text
     assert "<x>" not in text and "Site:" not in text
+    assert "Always, any command (60 days)</button>" in text
+    assert "any command, not only this one" in text
+    assert "password or any of its hidden fields" in text
+
+
+def test_the_login_page_keeps_its_plain_always(
+    approvals: Any, client: TestClient
+) -> None:
+    request_id = approvals.request("id-1", "Example", "https://example.com", "s1")
+    text = client.get(f"/approve/{request_id}").text
+    assert "Always (60 days)</button>" in text and "any command" not in text
 
 
 def test_a_run_grant_is_listed_as_for_commands(
