@@ -1,9 +1,14 @@
-"""Fill a login into a browser tab over CDP, and say how it went.
+"""Fill a login, or sign in with its passkey, in a browser tab over CDP.
 
 The top page and the frame holding the field must both match the item, checked
 again before every field. A fill the owner approved for one site also keeps the
 top page on that site's origin. Secrets go in with ``Input.insertText``: never into a
 script's source, a log line, an exception or a reply.
+
+A passkey is never typed: it sits in a virtual authenticator from just before the
+page's passkey button is clicked until the page has used it, and Chrome only
+signs for a page on the passkey's ``rpId``. An item with a password too is filled
+with it wherever the passkey cannot sign in.
 """
 
 from __future__ import annotations
@@ -12,18 +17,28 @@ import asyncio
 import contextlib
 import json
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal, Protocol
 
 import cdp_client
 import cdp_input
-from bw_match import item_allows, origin
+from bw_match import item_allows, origin, passkey_allows
+from bw_passkey import cdp_credential
 from bw_vault import Login
 
 SETTLE_SECONDS = 10.0
 POLL_SECONDS = 0.25
 CLEAR_SECONDS = 5.0  # for the clean-up: an open dialog leaves CDP unanswered
 WORLD = "bitwarden-fill"
+PASSKEY_POLL_SECONDS = 0.05  # the key stays in the browser while we wait
+AUTHENTICATOR = {
+    "protocol": "ctap2",
+    "transport": "internal",
+    "hasResidentKey": True,
+    "hasUserVerification": True,
+    "isUserVerified": True,
+    "automaticPresenceSimulation": True,
+}
 CHANGED = "the page changed during the fill; nothing more was filled"
 
 # Runs in an isolated world: the page's own scripts cannot redefine what it
@@ -51,6 +66,14 @@ PAGE_JS = r"""(action) => {
         Node.DOCUMENT_POSITION_FOLLOWING).pop());
   };
   const code = () => inputs().find(isCode);
+  const passkey = () => Array.from(document.querySelectorAll(
+    "button, input[type=button], input[type=submit], [role=button], a"))
+    .filter(visible)
+    .find((b) => {
+      const text = b.innerText || b.value || b.getAttribute("aria-label") || "";
+      return /passkey|security key/i.test(text) &&
+        !/create|set ?up|add|register|new|manage|learn|what|about/i.test(text);
+    });
 
   const [verb, kind] = action.split(":");
   const field = () => (kind === "username" ? username() : password());
@@ -62,6 +85,7 @@ PAGE_JS = r"""(action) => {
     found.push = !found.password && !found.username && !found.code &&
       asks.test(document.body ? document.body.innerText : "");
     found.ready = document.readyState === "complete";
+    found.passkey = !!passkey();
     return found;
   }
   if (verb === "focus") {
@@ -74,6 +98,12 @@ PAGE_JS = r"""(action) => {
   if (verb === "length") {
     const el = field();
     return el ? el.value.length : -1;
+  }
+  if (verb === "passkey") {
+    const el = passkey();
+    if (!el) return false;
+    el.click();
+    return true;
   }
   if (verb === "submit") {
     const el = password() || username();
@@ -111,8 +141,14 @@ class FillError(Exception):
     """Why a fill did not happen; safe to show chief."""
 
 
+class PasskeyUnused(FillError):
+    """The passkey cannot sign in here, and has signed nothing."""
+
+
 class Page(Protocol):
     async def send(self, method: str, params: dict[str, Any] | None = None) -> Any: ...
+
+    async def next_event(self) -> dict[str, Any]: ...
 
 
 @dataclass
@@ -149,15 +185,15 @@ async def _frames(page: Page) -> list[Frame]:
     return frames((await page.send("Page.getFrameTree"))["frameTree"])
 
 
-async def _eval(page: Page, ctx: int, action: str) -> Any:
-    result = await page.send(
-        "Runtime.evaluate",
-        {
-            "expression": f"({PAGE_JS})({json.dumps(action)})",
-            "contextId": ctx,
-            "returnByValue": True,
-        },
-    )
+async def _eval(page: Page, ctx: int, action: str, gesture: bool = False) -> Any:
+    params = {
+        "expression": f"({PAGE_JS})({json.dumps(action)})",
+        "contextId": ctx,
+        "returnByValue": True,
+    }
+    if gesture:
+        params["userGesture"] = True
+    result = await page.send("Runtime.evaluate", params)
     if "exceptionDetails" in result:
         raise cdp_client.CdpError("the page script failed")
     return result["result"].get("value")
@@ -178,6 +214,12 @@ def _on_approved_site(login: Login, url: str) -> bool:
     return not login.approved_site or origin(url) == login.approved_site
 
 
+def _frame_ok(login: Login, url: str) -> bool:
+    return item_allows(login.uris, url) and (
+        login.passkey is None or passkey_allows(login.passkey.rp_id, url)
+    )
+
+
 def check_site(login: Login, url: str) -> None:
     """Refuse a top page the item, or the owner's approval, does not allow."""
     if not item_allows(login.uris, url):
@@ -189,17 +231,30 @@ def check_site(login: Login, url: str) -> None:
             f"this tab is on {origin(url)}, but the fill was approved for "
             f"{login.approved_site}; ask again"
         )
+    if not login.password:  # else the password can still be filled here
+        _check_passkey(login, url)
 
 
-async def _scan(page: Page, login: Login) -> Scan:
+def _check_passkey(login: Login, url: str) -> None:
+    if login.passkey is not None and not passkey_allows(login.passkey.rp_id, url):
+        raise PasskeyUnused(
+            f"this tab is on {origin(url)}, but the item's passkey is for "
+            f"{login.passkey.rp_id}"
+        )
+
+
+async def _scan(
+    page: Page, login: Login, wants: tuple[str, ...] = ("password", "username")
+) -> Scan:
     found = await _frames(page)
     top = found[0]
     if not top.url:  # a new tab, before its first page has arrived
         raise cdp_client.CdpError("the page is not ready")
     check_site(login, top.url)
+    _check_passkey(login, top.url)
     first: Scan | None = None
     for frame in found:
-        if not item_allows(login.uris, frame.url):
+        if not _frame_ok(login, frame.url):
             continue
         ctx = await _world(page, frame)
         if ctx is None:
@@ -207,7 +262,7 @@ async def _scan(page: Page, login: Login) -> Scan:
         seen = await _eval(page, ctx, "detect")
         if frame is top:
             first = Scan(frame, ctx, seen, seen["ready"])
-        if first is not None and (seen["password"] or seen["username"]):
+        if first is not None and any(seen[k] for k in wants):
             return Scan(frame, ctx, seen, first.ready)
     if first is None:
         raise cdp_client.CdpError("the page is not ready")
@@ -215,7 +270,11 @@ async def _scan(page: Page, login: Login) -> Scan:
 
 
 async def _poll(
-    page: Page, login: Login, done: Callable[[Scan], bool], settle: float
+    page: Page,
+    login: Login,
+    done: Callable[[Scan], bool],
+    settle: float,
+    wants: tuple[str, ...] = ("password", "username"),
 ) -> Scan | None:
     """Scan until ``done`` or ``settle`` runs out; the last scan, if it worked."""
     loop = asyncio.get_running_loop()
@@ -223,7 +282,7 @@ async def _poll(
     while True:
         scan = None
         with contextlib.suppress(cdp_client.CdpError):  # mid-navigation
-            scan = await _scan(page, login)
+            scan = await _scan(page, login, wants)
         if (scan is not None and done(scan)) or loop.time() >= deadline:
             return scan
         await asyncio.sleep(POLL_SECONDS)
@@ -235,9 +294,9 @@ async def _recheck(page: Page, scan: Scan, login: Login) -> None:
     if (
         now is None
         or now.loader_id != scan.frame.loader_id
-        or not item_allows(login.uris, found[0].url)
+        or not _frame_ok(login, found[0].url)
         or not _on_approved_site(login, found[0].url)
-        or not item_allows(login.uris, now.url)
+        or not _frame_ok(login, now.url)
     ):
         raise FillError(CHANGED)
 
@@ -274,7 +333,10 @@ async def _everywhere(page: Page, action: str) -> list[Any]:
     return results
 
 
-async def _outcome(page: Page, settle: float) -> str:
+async def _outcome(
+    page: Page, settle: float, still: tuple[str, ...] = ("password",)
+) -> str:
+    """How the sign-in went; ``still`` names what a login form left behind shows."""
     loop = asyncio.get_running_loop()
     deadline = loop.time() + settle
     await asyncio.sleep(0.5)  # let the submit start to navigate
@@ -290,7 +352,8 @@ async def _outcome(page: Page, settle: float) -> str:
         if any(s["push"] for s in seen):
             return "push_prompt"
         settled = bool(seen) and seen[0]["ready"]
-        quiet = quiet + 1 if settled and not any(s["password"] for s in seen) else 0
+        left = any(s[k] for s in seen for k in still)
+        quiet = quiet + 1 if settled and not left else 0
         if quiet >= 2:
             return "logged_in"
         if loop.time() >= deadline:
@@ -298,7 +361,7 @@ async def _outcome(page: Page, settle: float) -> str:
         await asyncio.sleep(POLL_SECONDS)
     if not seen:
         raise FillError("the page did not settle after submitting")
-    if any(s["password"] for s in seen):
+    if any(s[k] for s in seen for k in still):
         raise FillError("the site still shows the login form after submitting")
     return "logged_in"
 
@@ -339,6 +402,85 @@ async def fill_login(page: Page, login: Login, settle: float = SETTLE_SECONDS) -
         raise
 
 
+async def _asserted(page: Page, authenticator_id: str) -> None:
+    """Return when the authenticator has signed something."""
+    while True:
+        event = await page.next_event()  # it holds the key: never log or raise it
+        if event.get("method") == "WebAuthn.credentialAsserted":
+            if event["params"]["authenticatorId"] == authenticator_id:
+                return
+
+
+async def _signed(
+    page: Page, scan: Scan, login: Login, authenticator_id: str, settle: float
+) -> None:
+    """Wait until the page has had the passkey sign something."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + settle
+    while True:
+        # Looked at before the event: a page that signed may already be leaving.
+        changed = None
+        try:
+            await _recheck(page, scan, login)
+        except FillError as exc:
+            changed = exc
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(PASSKEY_POLL_SECONDS):
+                await _asserted(page, authenticator_id)
+            return
+        if changed is not None:
+            raise PasskeyUnused(str(changed))
+        if loop.time() >= deadline:
+            raise PasskeyUnused("the site did not ask for the passkey")
+
+
+async def passkey_login(
+    page: Page, login: Login, settle: float = SETTLE_SECONDS
+) -> str:
+    """Sign in with the item's passkey; the outcomes of :func:`fill_login`."""
+    assert login.passkey is not None
+    await page.send("Emulation.setFocusEmulationEnabled", {"enabled": True})
+    scan = await _poll(page, login, lambda s: s.ready, settle, wants=("passkey",))
+    if scan is None:
+        raise FillError("the page did not settle")
+    if not scan.seen["passkey"]:
+        raise PasskeyUnused(f"no passkey sign-in found on {origin(scan.frame.url)}")
+    await page.send("WebAuthn.enable", {"enableUI": False})
+    added = await page.send(
+        "WebAuthn.addVirtualAuthenticator", {"options": AUTHENTICATOR}
+    )
+    handle = {"authenticatorId": added["authenticatorId"]}
+    try:
+        credential = cdp_credential(login.passkey)
+        try:
+            await page.send(
+                "WebAuthn.addCredential", {**handle, "credential": credential}
+            )
+        except cdp_client.CdpError:  # its text could hold the key
+            raise PasskeyUnused("the browser would not take the passkey") from None
+        await _recheck(page, scan, login)
+        if not await _eval(page, scan.ctx, "passkey", gesture=True):
+            raise PasskeyUnused("the passkey sign-in could not be started")
+        await _signed(page, scan, login, handle["authenticatorId"], settle)
+    finally:
+        with contextlib.suppress(Exception):
+            async with asyncio.timeout(CLEAR_SECONDS):
+                await page.send("WebAuthn.removeVirtualAuthenticator", handle)
+    return await _outcome(page, settle, still=("password", "passkey"))
+
+
+async def sign_in(page: Page, login: Login, settle: float = SETTLE_SECONDS) -> str:
+    """With the item's passkey where the page takes it, else with its password."""
+    if login.passkey is not None:
+        try:
+            return await passkey_login(page, login, settle)
+        except PasskeyUnused:
+            if not login.password:
+                raise
+        login = replace(login, passkey=None)  # frames are held to the item alone
+    return await fill_login(page, login, settle)
+
+
 async def tab_url(cdp_port: int, target_id: str) -> str:
     """The URL of the tab's top page."""
     url = await cdp_client.page_ws_url(cdp_port, target_id)
@@ -356,6 +498,6 @@ async def fill_in_tab(cdp_port: int, target_id: str, login: Login) -> str:
     url = await cdp_client.page_ws_url(cdp_port, target_id)
     conn = await cdp_client.CdpConnection.open(url)
     try:
-        return await fill_login(conn, login)
+        return await sign_in(conn, login)
     finally:
         await conn.close()

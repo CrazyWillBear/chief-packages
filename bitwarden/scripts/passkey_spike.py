@@ -9,7 +9,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
-import binascii
 import hashlib
 import hmac
 import ipaddress
@@ -30,6 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from bw_passkey import b64_std, b64url_decode, bw_credential_id_bytes
 from cryptography import x509
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, padding, serialization
@@ -41,28 +41,6 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 def b64url_encode(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).decode().rstrip("=")
-
-
-def b64url_decode(s: str) -> bytes:
-    return base64.b64decode(s + "=" * (-len(s) % 4), altchars=b"-_", validate=True)
-
-
-def b64_std(data: bytes) -> str:
-    """Standard base64, the form CDP's binary fields take."""
-    return base64.b64encode(data).decode()
-
-
-def bw_credential_id_bytes(cid: str) -> bytes:
-    """The raw bytes of a Bitwarden fido2 ``credentialId``."""
-    if cid.startswith("b64."):
-        try:
-            raw = b64url_decode(cid.removeprefix("b64."))
-        except binascii.Error as exc:
-            raise ValueError(f"bad credential id: {cid!r}") from exc
-        if not raw:
-            raise ValueError(f"empty credential id: {cid!r}")
-        return raw
-    return uuid.UUID(cid).bytes
 
 
 def _pkcs8(key: ec.EllipticCurvePrivateKey | rsa.RSAPrivateKey) -> bytes:

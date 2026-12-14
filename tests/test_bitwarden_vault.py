@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import sys
@@ -11,7 +12,9 @@ from typing import Any
 
 import bw_match
 import bw_vault
+import passkey_spike
 import pytest
+from cryptography.hazmat.primitives.asymmetric import ec
 
 CREDS = bw_vault.Credentials("user.ID-SECRET", "CLIENT-SECRET", "MASTER-SECRET")
 SESSION = "SESSION-SECRET"
@@ -222,6 +225,57 @@ def test_a_login_without_a_password_is_refused(password: str | None) -> None:
         bw_vault.login_from_item(item)
 
 
+def _fido2() -> dict[str, str]:
+    key = ec.generate_private_key(ec.SECP256R1())
+    made: dict[str, str] = passkey_spike.bw_fido2_credential(
+        key, "localhost", b"alice", "alice"
+    )
+    return made
+
+
+def _passkey_item(*fido2: dict[str, str], password: str | None = None) -> Any:
+    login = {"username": "a", "password": password, "fido2Credentials": list(fido2)}
+    return {**LOGIN_ITEM, "login": login}
+
+
+def test_a_login_with_only_a_passkey_is_usable() -> None:
+    fido2 = _fido2()
+    login = bw_vault.login_from_item(_passkey_item(fido2))
+    assert login.passkey.rp_id == "localhost"
+    assert login.password == ""
+    assert fido2["keyValue"] not in repr(login)
+
+
+def test_a_login_keeps_its_password_and_passkey() -> None:
+    login = bw_vault.login_from_item(_passkey_item(_fido2(), password="pw-SECRET"))
+    assert login.password == "pw-SECRET"
+    assert login.passkey.rp_id == "localhost"
+
+
+def test_several_passkeys_and_no_password_are_refused() -> None:
+    with pytest.raises(bw_vault.ItemProblem, match="several passkeys"):
+        bw_vault.login_from_item(_passkey_item(_fido2(), _fido2()))
+
+
+def test_an_unusable_passkey_is_refused_without_quoting_it() -> None:
+    fido2 = {**_fido2(), "keyCurve": "P-384"}
+    with pytest.raises(bw_vault.ItemProblem, match="passkey") as caught:
+        bw_vault.login_from_item(_passkey_item(fido2))
+    assert fido2["keyValue"] not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "fido2",
+    [[_fido2(), _fido2()], [{**_fido2(), "keyCurve": "P-384"}]],
+    ids=["several", "unusable"],
+)
+def test_passkeys_chief_cannot_use_leave_the_password(
+    fido2: list[dict[str, str]],
+) -> None:
+    login = bw_vault.login_from_item(_passkey_item(*fido2, password="pw-SECRET"))
+    assert (login.password, login.passkey) == ("pw-SECRET", None)
+
+
 def test_unreadable_bw_output_is_unavailable(tmp_path: Path) -> None:
     async def garbage(args: list[str], env: dict[str, str]) -> str:
         return "not json"
@@ -323,3 +377,67 @@ def test_a_secret_is_found_by_name_as_a_login_is(tmp_path: Path) -> None:
     assert bw.commands() == ["status", "config", "login", "unlock", "sync", "list"]
     with pytest.raises(bw_vault.ItemProblem, match="no login named"):
         asyncio.run(vault.secret("Card", None))
+
+
+class EditingBw(FakeBw):
+    """A ``bw`` holding one item with a passkey, which it lets be edited."""
+
+    def __init__(self, fido2: dict[str, str]) -> None:
+        super().__init__()
+        self.item = {**_passkey_item(fido2, password="pw-SECRET"), "id": "id-1"}
+        self.items = [self.item]
+        self.edits: list[Any] = []
+
+    async def __call__(
+        self, args: list[str], env: dict[str, str], stdin: str | None = None
+    ) -> str:
+        out = await super().__call__(args, env)
+        if args[1] == "get":
+            return json.dumps(self.item)
+        if args[1] == "edit":
+            assert stdin is not None
+            self.edits.append((args[2:], json.loads(base64.b64decode(stdin))))
+        return out
+
+
+def test_a_passkeys_use_is_counted_in_the_vault(tmp_path: Path) -> None:
+    fido2 = {**_fido2(), "counter": "5"}
+    bw = EditingBw(fido2)
+    vault = _vault(bw, Clock(), tmp_path)
+
+    async def go() -> tuple[bw_vault.Login, bw_vault.Login]:
+        login = await vault.login("Example")
+        # The owner signs in with it too, since the broker last synced.
+        bw.item["login"]["fido2Credentials"][0]["counter"] = "8"
+        bw.calls.clear()
+        return login, await vault.count_passkey_use(login)
+
+    login, counted = asyncio.run(go())
+    assert bw.commands() == ["status", "sync", "get", "edit"]
+    [(args, saved)] = bw.edits
+    assert args == ["item", "id-1"]  # the item itself is never in argv
+    assert saved["login"]["fido2Credentials"] == [{**fido2, "counter": "9"}]
+    assert {**saved, "login": None} == {**bw.item, "login": None}
+    assert saved["login"]["password"] == "pw-SECRET"
+    assert login.passkey is not None and counted.passkey is not None
+    assert counted.passkey.counter == 8  # the browser signs one above
+
+
+def test_a_passkey_that_was_replaced_is_not_counted(tmp_path: Path) -> None:
+    bw = EditingBw({**_fido2(), "counter": "5"})
+    vault = _vault(bw, Clock(), tmp_path)
+
+    async def go() -> None:
+        login = await vault.login("Example")
+        bw.item["login"]["fido2Credentials"] = [_fido2()]
+        await vault.count_passkey_use(login)
+
+    with pytest.raises(bw_vault.ItemProblem, match="changed"):
+        asyncio.run(go())
+    assert bw.edits == []
+
+
+def test_run_bw_passes_stdin() -> None:
+    script = "import sys; print(sys.stdin.read())"
+    argv = [sys.executable, "-c", script]
+    assert asyncio.run(bw_vault.run_bw(argv, {}, "typed")) == "typed\n"

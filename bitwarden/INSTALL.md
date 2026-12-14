@@ -2,7 +2,8 @@
 
 Not installable yet. This is the broker with `vault_list`, `vault_fill_login` and
 `vault_run_with_secret` (#27, #28, #29, #30, #31), each fill or run approved with the owner's
-passkey or, without HTTPS, a PIN; install lands in #34. Do not install.
+passkey or, without HTTPS, a PIN, and site passkey logins (#33); install lands in #34. Do not
+install.
 
 ## vault_run_with_secret
 

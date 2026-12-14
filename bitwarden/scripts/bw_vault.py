@@ -1,24 +1,27 @@
 """The broker's ``bw`` (Bitwarden CLI) wrapper.
 
-Secrets travel to ``bw`` only in its environment, never in argv (``ps`` shows
-argv to other users), and nothing ``bw`` prints is ever logged or raised.
-Only :func:`summarize`'s allowlisted fields are listed; a secret value leaves
-this module only inside a :class:`Login`, for the broker's own fill, or a
-:class:`Secret`, for a run the owner approved.
+Secrets travel to ``bw`` only in its environment or on its stdin, never in argv
+(``ps`` shows argv to other users), and nothing ``bw`` prints is ever logged or
+raised. The one thing written back is a counting passkey's use count.
+Only :func:`summarize`'s allowlisted fields are listed; a password or a passkey
+leaves this module only inside a :class:`Login`, for the broker's own fill, and
+a secret value only inside a :class:`Secret`, for a run the owner approved.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from bw_match import ItemUri
+from bw_passkey import SitePasskey, site_passkey
 
 BW_TIMEOUT_SECONDS = 60
 LOGIN_TYPE = 1
@@ -41,6 +44,7 @@ class Login:
     uris: tuple[ItemUri, ...]
     item_id: str = ""  # what an approval is tied to: a name can be reused
     approved_site: str = ""  # origin the owner approved; the only top page to fill
+    passkey: SitePasskey | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -57,7 +61,7 @@ class Credentials:
     master_password: str = field(repr=False)
 
 
-Runner = Callable[[list[str], dict[str, str]], Awaitable[str]]
+Runner = Callable[..., Awaitable[str]]  # (args, env[, stdin]) -> stdout
 
 
 def load_credentials(path: Path) -> Credentials:
@@ -90,10 +94,26 @@ def summarize(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+def _passkey(name: str, fido2: list[dict[str, Any]]) -> SitePasskey | None:
+    if len(fido2) > 1:
+        raise ItemProblem(f"the login {name!r} holds several passkeys; keep one")
+    try:
+        return site_passkey(fido2[0]) if fido2 else None
+    except ValueError:
+        raise ItemProblem(f"the passkey in {name!r} is not one chief can use") from None
+
+
 def login_from_item(item: dict[str, Any]) -> Login:
     name = str(item.get("name"))
     login = item.get("login") or {}
-    if not login.get("password"):
+    password = login.get("password") or ""
+    try:
+        passkey = _passkey(name, login.get("fido2Credentials") or [])
+    except ItemProblem:
+        if not password:
+            raise
+        passkey = None  # its passkeys never stop a password from being filled
+    if not password and passkey is None:
         raise ItemProblem(f"the login {name!r} has no password")
     uris = tuple(
         ItemUri(u["uri"], u.get("match"))
@@ -103,9 +123,10 @@ def login_from_item(item: dict[str, Any]) -> Login:
     return Login(
         name,
         login.get("username") or None,
-        login["password"],
+        password,
         uris,
         str(item.get("id") or ""),
+        passkey=passkey,
     )
 
 
@@ -130,7 +151,7 @@ def secret_from_item(item: dict[str, Any], field_name: str | None) -> Secret:
     return Secret(name, str(item.get("id") or ""), value)
 
 
-async def run_bw(args: list[str], env: dict[str, str]) -> str:
+async def run_bw(args: list[str], env: dict[str, str], stdin: str | None = None) -> str:
     """Run ``args`` (the ``bw`` binary first) with exactly ``env``."""
     what = f"bw {args[1]}"
     try:
@@ -138,14 +159,19 @@ async def run_bw(args: list[str], env: dict[str, str]) -> str:
             *args,
             "--nointeraction",
             env=env,
-            stdin=asyncio.subprocess.DEVNULL,
+            stdin=(
+                asyncio.subprocess.DEVNULL if stdin is None else asyncio.subprocess.PIPE
+            ),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
         )
     except OSError:
         raise VaultUnavailable(f"{what} could not start") from None
     try:
-        out, _ = await asyncio.wait_for(proc.communicate(), BW_TIMEOUT_SECONDS)
+        out, _ = await asyncio.wait_for(
+            proc.communicate(None if stdin is None else stdin.encode()),
+            BW_TIMEOUT_SECONDS,
+        )
     except TimeoutError:
         raise VaultUnavailable(f"{what} timed out") from None
     finally:
@@ -188,7 +214,7 @@ class BwVault:
         self._session: str | None = None
         self._last_sync: float | None = None
 
-    async def _run(self, *args: str, **extra: str) -> str:
+    async def _run(self, *args: str, stdin: str | None = None, **extra: str) -> str:
         env = {
             "PATH": os.environ.get("PATH", os.defpath),
             "HOME": str(self._appdata),
@@ -199,7 +225,9 @@ class BwVault:
             env["NODE_EXTRA_CA_CERTS"] = str(self._ca_cert)
         if self._session is not None:
             env["BW_SESSION"] = self._session
-        return await self._runner([self._bw, *args], env)
+        if stdin is None:
+            return await self._runner([self._bw, *args], env)
+        return await self._runner([self._bw, *args], env, stdin)
 
     async def _status(self) -> str:
         status = _parse(await self._run("status"), "status")
@@ -289,3 +317,24 @@ class BwVault:
         async with self._lock:
             await self.ensure_unlocked()
             return secret_from_item(await self._named_item(name), field_name)
+
+    async def count_passkey_use(self, login: Login) -> Login:
+        """Save one more use of the item's passkey, before any site sees it.
+
+        Returns ``login`` carrying the count as the vault just had it, which the
+        browser signs one above. A site takes a count that does not rise for a
+        cloned key.
+        """
+        assert login.passkey is not None
+        async with self._lock:
+            await self.ensure_unlocked()
+            await self._sync()  # the owner's own sign-ins count too
+            item = _parse(await self._run("get", "item", login.item_id), "get")
+            fido2 = (item.get("login") or {}).get("fido2Credentials") or []
+            if [c.get("credentialId") for c in fido2] != [login.passkey.credential_id]:
+                raise ItemProblem(f"the passkey in {login.name!r} changed; ask again")
+            used = int(fido2[0].get("counter") or 0)
+            fido2[0]["counter"] = str(used + 1)
+            encoded = base64.b64encode(json.dumps(item).encode()).decode()
+            await self._run("edit", "item", login.item_id, stdin=encoded)
+        return replace(login, passkey=replace(login.passkey, counter=used))

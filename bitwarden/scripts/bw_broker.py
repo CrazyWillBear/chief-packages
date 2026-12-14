@@ -71,6 +71,10 @@ NO_TAB = (
 )
 NO_ID = "error: this login has no id"
 ITEM_CHANGED = "error: the item changed since it was approved; ask again"
+UNCOUNTED = (
+    "could not save the passkey's use count; chief's Bitwarden account needs "
+    "edit access to the item"
+)
 FILL_TIMEOUT_SECONDS = 60
 FILLS_PER_HOUR = 20
 APPROVAL_PORT = 8132
@@ -87,6 +91,8 @@ class Vault(Protocol):
     async def login(self, name: str) -> Login: ...
 
     async def secret(self, name: str, field_name: str | None) -> Secret: ...
+
+    async def count_passkey_use(self, login: Login) -> Login: ...
 
 
 class Syncable(Protocol):
@@ -166,6 +172,19 @@ async def _locate(session: str, login: Login, site: Site) -> str | dict[str, Any
     return url
 
 
+async def _counted(login: Login, vault: Vault) -> Login:
+    """``login`` ready to sign: a passkey that counts its uses has this one saved."""
+    if login.passkey is None or not login.passkey.counter:
+        return login  # a count of zero is none kept: nothing to save
+    try:
+        return await vault.count_passkey_use(login)
+    except VaultUnavailable as exc:
+        logger.warning("passkey count not saved: %s", exc)
+        if not login.password:
+            raise ItemProblem(UNCOUNTED) from None
+        return replace(login, passkey=None)
+
+
 async def _run_fill(
     login: Login,
     session: str,
@@ -173,6 +192,7 @@ async def _run_fill(
     approval: str,
     approvals: Approvals,
     fill: Fill,
+    vault: Vault,
 ) -> dict[str, Any]:
     approvals.audit(  # first: a fill that fails may still have typed something
         "fill",
@@ -182,6 +202,7 @@ async def _run_fill(
         session=session,
         approval=approval,
     )
+    login = await _counted(login, vault)
     status = await asyncio.wait_for(fill(session, login), FILL_TIMEOUT_SECONDS)
     return {"ok": True, "status": status}
 
@@ -202,7 +223,7 @@ async def _fill_login(
         return url
     if approvals.standing(login.item_id):
         approvals.use_standing(login.item_id)
-        return await _run_fill(login, session, url, ALWAYS, approvals, fill)
+        return await _run_fill(login, session, url, ALWAYS, approvals, fill, vault)
     request_id = approvals.request(login.item_id, login.name, origin(url), session)
     return _pending(request_id, approvals)
 
@@ -287,7 +308,7 @@ async def _status(
         return url
     if choice == ALWAYS and approvals.standing(login.item_id):
         approvals.use_standing(login.item_id)
-    return await _run_fill(login, session, url, choice, approvals, fill)
+    return await _run_fill(login, session, url, choice, approvals, fill, vault)
 
 
 async def _guarded(work: Awaitable[dict[str, Any]]) -> dict[str, Any]:

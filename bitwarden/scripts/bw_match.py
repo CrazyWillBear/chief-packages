@@ -166,3 +166,18 @@ def origin(url: str) -> str:
         return "an unreadable address"
     netloc = parts.netloc.rpartition("@")[2]
     return f"{parts.scheme}://{netloc}" if netloc else f"{parts.scheme}:"
+
+
+def passkey_allows(rp_id: str, url: str) -> bool:
+    """WebAuthn's origin rule: a secure page on ``rp_id`` or a subdomain of it."""
+    page = _web_url(url)
+    rp = ascii_host(rp_id)
+    if page is None or rp is None:
+        return False
+    parts, host, _ = page
+    if _is_ip(host):
+        return False
+    local = host == "localhost" or host.endswith(".localhost")
+    return (parts.scheme == "https" or local) and (
+        host == rp or host.endswith("." + rp)
+    )

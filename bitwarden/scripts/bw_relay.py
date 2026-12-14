@@ -38,7 +38,8 @@ VAULT_FILL_LOGIN_TOOL = types.Tool(
     description=(
         "Log in on the page open in this session's browser tab with a shared "
         "login. The broker checks the page's site against the item's sites, "
-        "fills username and password and submits, all in one step. Returns "
+        "fills username and password and submits, or signs in with the item's "
+        "passkey, all in one step. Returns "
         "logged_in, needs_code (type the 2FA code into the page), push_prompt "
         "(tell the owner to approve), or an error. Unless the owner has chosen "
         "'always' for the item it returns pending first, with a link: send the "
