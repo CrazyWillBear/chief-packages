@@ -108,6 +108,7 @@ class BwVault:
         sync_seconds: float,
         runner: Runner = run_bw,
         clock: Callable[[], float] = time.monotonic,
+        ca_cert: Path | None = None,
     ) -> None:
         self._bw = bw
         self._appdata = appdata
@@ -116,6 +117,7 @@ class BwVault:
         self._sync_seconds = sync_seconds
         self._runner = runner
         self._clock = clock
+        self._ca_cert = ca_cert
         self._lock = asyncio.Lock()  # one ``bw`` at a time: they share state
         self._session: str | None = None
         self._last_sync: float | None = None
@@ -127,6 +129,8 @@ class BwVault:
             "BITWARDENCLI_APPDATA_DIR": str(self._appdata),
             **extra,
         }
+        if self._ca_cert is not None:  # a server with a private CA
+            env["NODE_EXTRA_CA_CERTS"] = str(self._ca_cert)
         if self._session is not None:
             env["BW_SESSION"] = self._session
         return await self._runner([self._bw, *args], env)

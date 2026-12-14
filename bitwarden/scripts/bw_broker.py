@@ -106,6 +106,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--server-url", required=True)
     parser.add_argument("--appdata", required=True, type=Path)
     parser.add_argument("--sync-seconds", type=float, default=300)
+    parser.add_argument("--ca-cert", type=Path, default=None)
     args = parser.parse_args(argv)
     logging.basicConfig(stream=sys.stderr, level=logging.INFO)
 
@@ -115,6 +116,7 @@ def main(argv: list[str]) -> int:
         args.server_url,
         load_credentials(args.credentials),
         args.sync_seconds,
+        ca_cert=args.ca_cert,
     )
     stale = Path(args.socket)
     if stale.is_socket():
