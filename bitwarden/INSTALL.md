@@ -1,9 +1,68 @@
 # bitwarden
 
-Not installable yet. This is the broker with `vault_list`, `vault_fill_login`,
-`vault_run_with_secret`, `vault_create_login` and `vault_rotate` (#27, #28, #29, #30, #31,
-#32), each fill, run, new login or password change approved with the owner's passkey or,
-without HTTPS, a PIN, and site passkey logins (#33); install lands in #34. Do not install.
+Logins the owner shares from Bitwarden, used by chief without ever seeing them. A broker
+running as its own user (`_bwbroker`) holds chief's vault credentials, fills logins into
+chief's browser tab, runs approved commands with a secret, and creates and rotates logins.
+The owner approves each use with a passkey or, without HTTPS, a PIN.
+
+## Read before installing: tell the owner, get a yes
+
+- **Give chief its own Bitwarden account** and share only what it needs into a shared
+  collection. Do not use your main vault: chief can list everything the account holds.
+- That account needs **"can edit"** on the shared collection, for new logins and password
+  changes.
+- **You** type chief's API key and master password, into a root script in your own
+  terminal. chief never sees them; only the broker's user can read them.
+- The six `mcp_bitwarden_*` tools go on `gate.approved`, so they raise no chat card: the
+  approval is the one on the broker's page. `vault_list` needs none.
+- chief's OS user must have **no admin or sudo rights**, or it could read the broker's
+  files. On a single-user Mac that means your own account is not an admin, and you
+  install from a separate admin account.
+
+## Prerequisites (chief checks)
+
+- `playwright` is installed (`skills/playwright` exists).
+- `id -Gn` shows no `admin`, `sudo`, `wheel` or `root`, and `sudo -n true` fails.
+- macOS, or Debian-family Linux with systemd. `python3` is 3.12 or later (so Debian 13 or
+  later, not 12) and, like `node` and `npm`, not writable by chief. On Debian the script
+  installs `python3-venv`, `nodejs` and `npm` if missing; on macOS install them first.
+  Debian 13's Node 20 runs `bw` with an `EBADENGINE` warning, which is expected.
+- For `--tailscale-serve`: tailscale is up and Funnel is off. Without it, `--approval-url`
+  is the address the owner's phone reaches the approval page at: `https://…` for a
+  passkey, `http://…` for a PIN (see below).
+
+## Install
+
+1. Text the owner this command, with chief's user name (`id -un`) filled in. They run it
+   in their own terminal, from an admin account. It uses a fresh clone that chief cannot
+   write, because what the script copies runs with the vault's secrets (chief's copy of
+   this repo will not do):
+
+   ```sh
+   d="$(mktemp -d)" &&
+   git clone --depth 1 https://github.com/CrazyWillBear/chief-packages "$d/chief-packages" &&
+   sudo bash "$d/chief-packages/bitwarden/root_install.sh" --chief-user <user> \
+     --tailscale-serve
+   ```
+
+   Instead of `--tailscale-serve`: `--approval-url URL`, and for a PIN also
+   `--approval-host <LAN address>`. Other options: `--collection ID` (where new logins go),
+   `--server-url URL` (self-hosted or `https://vault.bitwarden.eu`), `--approval-port`
+   (default 8132), `--ca-cert PATH` (a private CA).
+2. The owner registers a passkey from the link the script prints (15 minutes), or has set
+   the PIN at its prompt.
+3. The owner **reboots**, which puts chief's user in the `_bwaccess` group. Restarting
+   only chief's service is enough when it is a system service; a user-level service keeps
+   the old groups, and so does chief's `restart` tool.
+4. chief checks that `id -Gn` now shows `_bwaccess`, runs
+   `bash data/packages/bitwarden/install.sh` from its repo root, then `restart`.
+5. Verify: `mcp_bitwarden_vault_list` returns the shared items.
+
+Run `install.sh` again after any reinstall of playwright: it moves the browser host's tab
+socket to where the broker can reach it, and playwright's install moves it back.
+
+If the root script stops partway, run `root_uninstall.sh --chief-user <user>` from the
+same clone, then install again.
 
 ## vault_run_with_secret
 
@@ -59,11 +118,13 @@ The "always approved" page (`/approvals`) needs the PIN too, to list and to revo
 Five wrong PINs in a row lock approvals, even for the right PIN. Anyone who can reach
 the page can cause this on purpose.
 
-**Set or recover:** as the broker user, run
+**Set or recover:** the owner runs, from an admin account,
 
 ```sh
-bw_approvals.py set-pin --dir <approvals dir>
+sudo -u _bwbroker <base>/venv/bin/python <base>/lib/scripts/bw_approvals.py \
+  set-pin --dir <base>/state/approvals
 ```
 
-A new PIN (6 to 64 characters) also unlocks. The exact paths land with install (#34).
+`<base>` is `/opt/chief-bitwarden` on Linux and `/usr/local/chief-bitwarden` on macOS. A new
+PIN (6 to 64 characters) also unlocks.
 The PIN is kept only as a PBKDF2 hash (`pin.json`, mode 0600) and is never logged.
