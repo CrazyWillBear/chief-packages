@@ -45,6 +45,15 @@ class FakeVault:
         self.problem = problem
         self.calls = 0
         self.found = LOGIN
+        self.counted: list[Any] = []
+        self.read_only = False
+
+    async def count_passkey_use(self, login: Any) -> Any:
+        if self.read_only:
+            raise bw_vault.VaultUnavailable("bw edit failed (exit 1)")
+        self.counted.append(login)
+        passkey = dataclasses.replace(login.passkey, counter=8)
+        return dataclasses.replace(login, passkey=passkey)
 
     async def login(self, name: str) -> Any:
         self.calls += 1
@@ -725,3 +734,46 @@ def test_filling_without_approvals_refuses_to_start(
         bw_broker.main([*required, "--tab-socket", "/nowhere", *flags])
     assert stopped.value.code == 2
     assert "--approval" in capsys.readouterr().err
+
+
+def _approved_fill(broker: Broker, counter: int, password: str) -> dict[str, Any]:
+    """Approve a passkey login once; the reply of the ``vault_status`` running it."""
+    passkey = bw_passkey.SitePasskey("cred", "example.com", "", counter, "key-SECRET")
+    broker.vault.found = dataclasses.replace(LOGIN, password=password, passkey=passkey)
+    replies: list[dict[str, Any]] = []
+
+    async def scenario() -> None:
+        request_id = await broker.pending()
+        assert broker.vault.counted == []  # nothing is used before the owner says so
+        broker.approvals.approve(request_id, bw_approvals.ONCE)
+        replies.append(await broker.ask(_status_of(request_id)))
+
+    broker.run(scenario)
+    return replies[0]
+
+
+@pytest.mark.parametrize(
+    "counter,counted,sent", [(5, 1, 8), (0, 0, 0)], ids=["counting", "no-count"]
+)
+def test_a_passkeys_use_is_saved_before_it_signs(
+    broker: Broker, counter: int, counted: int, sent: int
+) -> None:
+    assert _approved_fill(broker, counter, "") == {"ok": True, "status": "logged_in"}
+    assert len(broker.vault.counted) == counted
+    [(_, login)] = broker.fill.calls
+    assert login.passkey.counter == sent  # as the vault had it just now
+
+
+def test_an_unsaved_count_signs_nothing(broker: Broker) -> None:
+    broker.vault.read_only = True
+    reply = _approved_fill(broker, 5, "")
+    assert reply["ok"] is False
+    assert "edit access" in reply["error"]
+    assert broker.fill.calls == []
+
+
+def test_an_unsaved_count_leaves_the_password(broker: Broker) -> None:
+    broker.vault.read_only = True
+    assert _approved_fill(broker, 5, "pw-SECRET")["status"] == "logged_in"
+    [(_, login)] = broker.fill.calls
+    assert (login.password, login.passkey) == ("pw-SECRET", None)

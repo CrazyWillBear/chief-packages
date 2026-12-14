@@ -27,9 +27,14 @@ def test_an_entry_is_read() -> None:
 
 
 def test_the_cdp_credential_matches_the_spikes() -> None:
-    fido2 = _fido2()
+    fido2 = _fido2(counter="5")
     made = bw_passkey.cdp_credential(bw_passkey.site_passkey(fido2))
-    assert made == passkey_spike.cdp_credential(fido2)
+    assert made == {**passkey_spike.cdp_credential(fido2), "signCount": 5}
+
+
+def test_a_passkey_that_keeps_no_count_is_loaded_without_one() -> None:
+    made = bw_passkey.cdp_credential(bw_passkey.site_passkey(_fido2(counter="0")))
+    assert made["signCount"] == -1  # Chrome then always signs with 0
 
 
 def test_the_key_does_not_print() -> None:

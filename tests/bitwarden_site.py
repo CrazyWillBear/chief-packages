@@ -60,7 +60,8 @@ document.getElementById("pk").onclick = async () => {
     userVerification: "preferred"}});
   const r = cred.response;
   const reply = await fetch("/passkey/verify", {method: "POST",
-    body: JSON.stringify({challenge, authenticatorData: enc(r.authenticatorData),
+    body: JSON.stringify({challenge, id: cred.id,
+      authenticatorData: enc(r.authenticatorData),
       clientDataJSON: enc(r.clientDataJSON), signature: enc(r.signature)})});
   if (reply.ok) location.href = "/home";
 };
@@ -79,6 +80,8 @@ class Site:
         self.passkey = passkey
         self.challenges: set[str] = set()  # handed out and not yet answered
         self.passkey_logins = 0
+        self.sign_counts: list[int] = []  # of the logins accepted, in order
+        self._counted: dict[str, int] = {}  # credential id -> its last count
         self.posts: list[tuple[str, str, dict[str, str]]] = []  # path, Host, form
         site = self
 
@@ -122,7 +125,11 @@ class Site:
                 status = 403
                 if challenge in site.challenges and site.passkey is not None:
                     decode = passkey_spike.b64url_decode
+                    count = int.from_bytes(decode(reply["authenticatorData"])[33:37])
+                    stored = site._counted.get(reply["id"], 0)
                     try:
+                        # A count that does not rise looks like a cloned key.
+                        assert count > stored or count == stored == 0
                         passkey_spike.verify_assertion(
                             site.passkey,
                             decode(reply["authenticatorData"]),
@@ -136,6 +143,8 @@ class Site:
                         pass
                     else:
                         site.passkey_logins += 1
+                        site.sign_counts.append(count)
+                        site._counted[reply["id"]] = count
                         status = 204
                 site.challenges.discard(challenge)
                 self.send_response(status)

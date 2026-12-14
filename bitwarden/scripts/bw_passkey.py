@@ -71,13 +71,17 @@ def site_passkey(fido2: Mapping[str, Any]) -> SitePasskey:
 
 
 def cdp_credential(passkey: SitePasskey) -> dict[str, Any]:
-    """The credential as CDP ``WebAuthn.addCredential`` wants it."""
+    """The credential as CDP ``WebAuthn.addCredential`` wants it.
+
+    Chrome signs one above ``signCount``. A passkey at zero keeps no count (as in
+    Bitwarden's own clients, it must go on signing zero): Chrome's -1 does that.
+    """
     credential: dict[str, Any] = {
         "credentialId": b64_std(bw_credential_id_bytes(passkey.credential_id)),
         "isResidentCredential": True,
         "rpId": passkey.rp_id,
         "privateKey": b64_std(b64url_decode(passkey.key_value)),
-        "signCount": passkey.counter,
+        "signCount": passkey.counter if passkey.counter > 0 else -1,
     }
     if passkey.user_handle:
         credential["userHandle"] = b64_std(b64url_decode(passkey.user_handle))

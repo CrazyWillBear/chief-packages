@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import sys
@@ -335,3 +336,67 @@ def test_credentials_do_not_print() -> None:
 def test_a_login_carries_the_items_id() -> None:
     assert bw_vault.login_from_item({**LOGIN_ITEM, "id": "abc"}).item_id == "abc"
     assert bw_vault.login_from_item(LOGIN_ITEM).item_id == ""
+
+
+class EditingBw(FakeBw):
+    """A ``bw`` holding one item with a passkey, which it lets be edited."""
+
+    def __init__(self, fido2: dict[str, str]) -> None:
+        super().__init__()
+        self.item = {**_passkey_item(fido2, password="pw-SECRET"), "id": "id-1"}
+        self.items = [self.item]
+        self.edits: list[Any] = []
+
+    async def __call__(
+        self, args: list[str], env: dict[str, str], stdin: str | None = None
+    ) -> str:
+        out = await super().__call__(args, env)
+        if args[1] == "get":
+            return json.dumps(self.item)
+        if args[1] == "edit":
+            assert stdin is not None
+            self.edits.append((args[2:], json.loads(base64.b64decode(stdin))))
+        return out
+
+
+def test_a_passkeys_use_is_counted_in_the_vault(tmp_path: Path) -> None:
+    fido2 = {**_fido2(), "counter": "5"}
+    bw = EditingBw(fido2)
+    vault = _vault(bw, Clock(), tmp_path)
+
+    async def go() -> tuple[bw_vault.Login, bw_vault.Login]:
+        login = await vault.login("Example")
+        # The owner signs in with it too, since the broker last synced.
+        bw.item["login"]["fido2Credentials"][0]["counter"] = "8"
+        bw.calls.clear()
+        return login, await vault.count_passkey_use(login)
+
+    login, counted = asyncio.run(go())
+    assert bw.commands() == ["status", "sync", "get", "edit"]
+    [(args, saved)] = bw.edits
+    assert args == ["item", "id-1"]  # the item itself is never in argv
+    assert saved["login"]["fido2Credentials"] == [{**fido2, "counter": "9"}]
+    assert {**saved, "login": None} == {**bw.item, "login": None}
+    assert saved["login"]["password"] == "pw-SECRET"
+    assert login.passkey is not None and counted.passkey is not None
+    assert counted.passkey.counter == 8  # the browser signs one above
+
+
+def test_a_passkey_that_was_replaced_is_not_counted(tmp_path: Path) -> None:
+    bw = EditingBw({**_fido2(), "counter": "5"})
+    vault = _vault(bw, Clock(), tmp_path)
+
+    async def go() -> None:
+        login = await vault.login("Example")
+        bw.item["login"]["fido2Credentials"] = [_fido2()]
+        await vault.count_passkey_use(login)
+
+    with pytest.raises(bw_vault.ItemProblem, match="changed"):
+        asyncio.run(go())
+    assert bw.edits == []
+
+
+def test_run_bw_passes_stdin() -> None:
+    script = "import sys; print(sys.stdin.read())"
+    argv = [sys.executable, "-c", script]
+    assert asyncio.run(bw_vault.run_bw(argv, {}, "typed")) == "typed\n"

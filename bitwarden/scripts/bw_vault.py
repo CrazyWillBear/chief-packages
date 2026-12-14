@@ -1,7 +1,8 @@
 """The broker's ``bw`` (Bitwarden CLI) wrapper.
 
-Secrets travel to ``bw`` only in its environment, never in argv (``ps`` shows
-argv to other users), and nothing ``bw`` prints is ever logged or raised.
+Secrets travel to ``bw`` only in its environment or on its stdin, never in argv
+(``ps`` shows argv to other users), and nothing ``bw`` prints is ever logged or
+raised. The one thing written back is a counting passkey's use count.
 Only :func:`summarize`'s allowlisted fields are listed; a password or a passkey
 leaves this module only inside a :class:`Login`, for the broker's own fill.
 """
@@ -9,11 +10,12 @@ leaves this module only inside a :class:`Login`, for the broker's own fill.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -50,7 +52,7 @@ class Credentials:
     master_password: str = field(repr=False)
 
 
-Runner = Callable[[list[str], dict[str, str]], Awaitable[str]]
+Runner = Callable[..., Awaitable[str]]  # (args, env[, stdin]) -> stdout
 
 
 def load_credentials(path: Path) -> Credentials:
@@ -119,7 +121,7 @@ def login_from_item(item: dict[str, Any]) -> Login:
     )
 
 
-async def run_bw(args: list[str], env: dict[str, str]) -> str:
+async def run_bw(args: list[str], env: dict[str, str], stdin: str | None = None) -> str:
     """Run ``args`` (the ``bw`` binary first) with exactly ``env``."""
     what = f"bw {args[1]}"
     try:
@@ -127,14 +129,19 @@ async def run_bw(args: list[str], env: dict[str, str]) -> str:
             *args,
             "--nointeraction",
             env=env,
-            stdin=asyncio.subprocess.DEVNULL,
+            stdin=(
+                asyncio.subprocess.DEVNULL if stdin is None else asyncio.subprocess.PIPE
+            ),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
         )
     except OSError:
         raise VaultUnavailable(f"{what} could not start") from None
     try:
-        out, _ = await asyncio.wait_for(proc.communicate(), BW_TIMEOUT_SECONDS)
+        out, _ = await asyncio.wait_for(
+            proc.communicate(None if stdin is None else stdin.encode()),
+            BW_TIMEOUT_SECONDS,
+        )
     except TimeoutError:
         raise VaultUnavailable(f"{what} timed out") from None
     finally:
@@ -177,7 +184,7 @@ class BwVault:
         self._session: str | None = None
         self._last_sync: float | None = None
 
-    async def _run(self, *args: str, **extra: str) -> str:
+    async def _run(self, *args: str, stdin: str | None = None, **extra: str) -> str:
         env = {
             "PATH": os.environ.get("PATH", os.defpath),
             "HOME": str(self._appdata),
@@ -188,7 +195,9 @@ class BwVault:
             env["NODE_EXTRA_CA_CERTS"] = str(self._ca_cert)
         if self._session is not None:
             env["BW_SESSION"] = self._session
-        return await self._runner([self._bw, *args], env)
+        if stdin is None:
+            return await self._runner([self._bw, *args], env)
+        return await self._runner([self._bw, *args], env, stdin)
 
     async def _status(self) -> str:
         status = _parse(await self._run("status"), "status")
@@ -268,3 +277,24 @@ class BwVault:
                     f"several logins are named {name!r}; ask the owner to rename one"
                 )
             return login_from_item(found[0])
+
+    async def count_passkey_use(self, login: Login) -> Login:
+        """Save one more use of the item's passkey, before any site sees it.
+
+        Returns ``login`` carrying the count as the vault just had it, which the
+        browser signs one above. A site takes a count that does not rise for a
+        cloned key.
+        """
+        assert login.passkey is not None
+        async with self._lock:
+            await self.ensure_unlocked()
+            await self._sync()  # the owner's own sign-ins count too
+            item = _parse(await self._run("get", "item", login.item_id), "get")
+            fido2 = (item.get("login") or {}).get("fido2Credentials") or []
+            if [c.get("credentialId") for c in fido2] != [login.passkey.credential_id]:
+                raise ItemProblem(f"the passkey in {login.name!r} changed; ask again")
+            used = int(fido2[0].get("counter") or 0)
+            fido2[0]["counter"] = str(used + 1)
+            encoded = base64.b64encode(json.dumps(item).encode()).decode()
+            await self._run("edit", "item", login.item_id, stdin=encoded)
+        return replace(login, passkey=replace(login.passkey, counter=used))

@@ -354,9 +354,11 @@ class PasskeyPage:
             return {"authenticatorId": "a1"}
         if method == "WebAuthn.addCredential" and self.navigates:
             self.loader += 1
-        if method == "WebAuthn.getCredentials":
-            return {"credentials": [{"signCount": 0}]}
         return {}
+
+    async def next_event(self) -> dict[str, Any]:
+        await asyncio.Event().wait()  # the page never asks for the key
+        raise AssertionError
 
 
 def _refused_passkey(page: PasskeyPage, login: bw_vault.Login, message: str) -> None:
@@ -408,9 +410,13 @@ class SigningPage(PasskeyPage):
         if self.actions[-1:] == ["passkey"] and not self.signed:
             self.signed, self.button = True, False
             self.loader += 1
-        if method == "WebAuthn.getCredentials":
-            return {"credentials": [{"signCount": int(self.signed)}]}
         return reply
+
+    async def next_event(self) -> dict[str, Any]:
+        if not self.signed:
+            return await super().next_event()
+        params = {"authenticatorId": "a1"}
+        return {"method": "WebAuthn.credentialAsserted", "params": params}
 
 
 def test_a_page_that_leaves_because_it_signed_in_is_not_a_failure() -> None:
@@ -431,6 +437,10 @@ class Recorder:
         result = await self.conn.send(method, params)
         self.log.append((method, params, result))
         return result
+
+    async def next_event(self) -> dict[str, Any]:
+        event: dict[str, Any] = await self.conn.next_event()
+        return event
 
     def methods(self) -> list[str]:
         return [method for method, _, _ in self.log]
@@ -548,3 +558,29 @@ def test_a_passkey_is_preferred_to_a_password(
     _with_tab(chrome_port, url, scenario)
     assert passkey_site.passkey_logins == 1
     assert passkey_site.posts == []
+
+
+@pytest.mark.parametrize(
+    "counter,sent",
+    [("0", [0, 0]), ("5", [6])],
+    ids=["no-count-kept", "one-above-the-vaults"],
+)
+def test_the_site_accepts_the_count_each_login_sends(
+    chrome_port: int,
+    passkey_site: bitwarden_site.Site,
+    counter: str,
+    sent: list[int],
+) -> None:
+    fido2 = passkey_spike.bw_fido2_credential(KEY, "localhost", b"alice", "alice")
+    passkey = bw_passkey.site_passkey({**fido2, "counter": counter})
+    login = dataclasses.replace(
+        _login("http://localhost/"), password="", passkey=passkey
+    )
+
+    async def scenario(page: Recorder) -> None:
+        assert await bw_fill.passkey_login(page, login) == "logged_in"
+
+    for _ in sent:
+        url = f"http://localhost:{passkey_site.port}/passkey"
+        _with_tab(chrome_port, url, scenario)
+    assert passkey_site.sign_counts == sent

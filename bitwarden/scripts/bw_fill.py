@@ -148,6 +148,8 @@ class PasskeyUnused(FillError):
 class Page(Protocol):
     async def send(self, method: str, params: dict[str, Any] | None = None) -> Any: ...
 
+    async def next_event(self) -> dict[str, Any]: ...
+
 
 @dataclass
 class Frame:
@@ -400,28 +402,36 @@ async def fill_login(page: Page, login: Login, settle: float = SETTLE_SECONDS) -
         raise
 
 
+async def _asserted(page: Page, authenticator_id: str) -> None:
+    """Return when the authenticator has signed something."""
+    while True:
+        event = await page.next_event()  # it holds the key: never log or raise it
+        if event.get("method") == "WebAuthn.credentialAsserted":
+            if event["params"]["authenticatorId"] == authenticator_id:
+                return
+
+
 async def _signed(
-    page: Page, scan: Scan, login: Login, handle: dict[str, str], settle: float
+    page: Page, scan: Scan, login: Login, authenticator_id: str, settle: float
 ) -> None:
     """Wait until the page has had the passkey sign something."""
-    assert login.passkey is not None
     loop = asyncio.get_running_loop()
     deadline = loop.time() + settle
     while True:
-        # Looked at before the count: a page that signed may already be leaving.
+        # Looked at before the event: a page that signed may already be leaving.
         changed = None
         try:
             await _recheck(page, scan, login)
         except FillError as exc:
             changed = exc
-        held = await page.send("WebAuthn.getCredentials", handle)
-        if any(c["signCount"] > login.passkey.counter for c in held["credentials"]):
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(PASSKEY_POLL_SECONDS):
+                await _asserted(page, authenticator_id)
             return
         if changed is not None:
             raise PasskeyUnused(str(changed))
         if loop.time() >= deadline:
             raise PasskeyUnused("the site did not ask for the passkey")
-        await asyncio.sleep(PASSKEY_POLL_SECONDS)
 
 
 async def passkey_login(
@@ -451,7 +461,7 @@ async def passkey_login(
         await _recheck(page, scan, login)
         if not await _eval(page, scan.ctx, "passkey", gesture=True):
             raise PasskeyUnused("the passkey sign-in could not be started")
-        await _signed(page, scan, login, handle, settle)
+        await _signed(page, scan, login, handle["authenticatorId"], settle)
     finally:
         with contextlib.suppress(Exception):
             async with asyncio.timeout(CLEAR_SECONDS):
