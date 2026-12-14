@@ -32,3 +32,5 @@ container and fills a login into a headless Chrome tab, so it needs Docker, `bw`
 on PATH (`npm i -g @bitwarden/cli`) and Google Chrome. Without them it skips;
 **`BITWARDEN_E2E_REQUIRED=1`** makes that a failure. `test_bitwarden_fill.py`
 (Chrome only, no vault) follows the same rule.
+So does `test_bitwarden_approval_page.py`, which approves with a virtual passkey in
+that Chrome.

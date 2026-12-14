@@ -277,3 +277,8 @@ def test_load_credentials_refuses_another_users_file(
 
 def test_credentials_do_not_print() -> None:
     assert "SECRET" not in repr(CREDS)
+
+
+def test_a_login_carries_the_items_id() -> None:
+    assert bw_vault.login_from_item({**LOGIN_ITEM, "id": "abc"}).item_id == "abc"
+    assert bw_vault.login_from_item(LOGIN_ITEM).item_id == ""

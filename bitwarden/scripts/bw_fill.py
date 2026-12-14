@@ -1,7 +1,8 @@
 """Fill a login into a browser tab over CDP, and say how it went.
 
 The top page and the frame holding the field must both match the item, checked
-again before every field. Secrets go in with ``Input.insertText``: never into a
+again before every field. A fill the owner approved for one site also keeps the
+top page on that site's origin. Secrets go in with ``Input.insertText``: never into a
 script's source, a log line, an exception or a reply.
 """
 
@@ -173,15 +174,29 @@ async def _world(page: Page, frame: Frame) -> int | None:
     return int(made["executionContextId"])
 
 
+def _on_approved_site(login: Login, url: str) -> bool:
+    return not login.approved_site or origin(url) == login.approved_site
+
+
+def check_site(login: Login, url: str) -> None:
+    """Refuse a top page the item, or the owner's approval, does not allow."""
+    if not item_allows(login.uris, url):
+        raise FillError(
+            f"this tab is on {origin(url)}, which is not one of the item's sites"
+        )
+    if not _on_approved_site(login, url):
+        raise FillError(
+            f"this tab is on {origin(url)}, but the fill was approved for "
+            f"{login.approved_site}; ask again"
+        )
+
+
 async def _scan(page: Page, login: Login) -> Scan:
     found = await _frames(page)
     top = found[0]
     if not top.url:  # a new tab, before its first page has arrived
         raise cdp_client.CdpError("the page is not ready")
-    if not item_allows(login.uris, top.url):
-        raise FillError(
-            f"this tab is on {origin(top.url)}, which is not one of the item's sites"
-        )
+    check_site(login, top.url)
     first: Scan | None = None
     for frame in found:
         if not item_allows(login.uris, frame.url):
@@ -221,6 +236,7 @@ async def _recheck(page: Page, scan: Scan, login: Login) -> None:
         now is None
         or now.loader_id != scan.frame.loader_id
         or not item_allows(login.uris, found[0].url)
+        or not _on_approved_site(login, found[0].url)
         or not item_allows(login.uris, now.url)
     ):
         raise FillError(CHANGED)
@@ -321,6 +337,19 @@ async def fill_login(page: Page, login: Login, settle: float = SETTLE_SECONDS) -
                 async with asyncio.timeout(CLEAR_SECONDS):
                     await _everywhere(page, "clear")
         raise
+
+
+async def tab_url(cdp_port: int, target_id: str) -> str:
+    """The URL of the tab's top page."""
+    url = await cdp_client.page_ws_url(cdp_port, target_id)
+    conn = await cdp_client.CdpConnection.open(url)
+    try:
+        top = (await _frames(conn))[0]
+    finally:
+        await conn.close()
+    if not top.url:
+        raise FillError("the tab has no page yet; open the login page first")
+    return top.url
 
 
 async def fill_in_tab(cdp_port: int, target_id: str, login: Login) -> str:

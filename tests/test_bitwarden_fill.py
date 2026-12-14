@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from collections.abc import Iterator
 from typing import Any
 
@@ -62,6 +63,29 @@ def test_a_page_that_changes_before_a_field_is_filled_gets_nothing(then: str) ->
     page = NavigatingPage("https://example.com/", then)
     with pytest.raises(bw_fill.FillError, match="the page changed"):
         asyncio.run(bw_fill.fill_login(page, _login("https://example.com")))
+    assert "Input.insertText" not in page.sent
+
+
+@pytest.mark.parametrize(
+    "start,then,refusal",
+    [
+        ("https://other.test/", "https://other.test/", "approved for"),
+        ("https://example.com/", "https://other.test/", "the page changed"),
+    ],
+    ids=["moved-before", "moved-during"],
+)
+def test_an_approved_fill_types_nothing_off_the_approved_site(
+    start: str, then: str, refusal: str
+) -> None:
+    both = ("https://example.com", "https://other.test")
+    login = dataclasses.replace(
+        _login(both[0]),
+        uris=tuple(bw_match.ItemUri(uri) for uri in both),
+        approved_site="https://example.com",
+    )
+    page = NavigatingPage(start, then)
+    with pytest.raises(bw_fill.FillError, match=refusal):
+        asyncio.run(bw_fill.fill_login(page, login))
     assert "Input.insertText" not in page.sent
 
 
@@ -256,3 +280,30 @@ def test_a_failed_submit_leaves_no_password_in_the_page(
             await cdp_client.close_tab(chrome_port, target)
 
     assert asyncio.run(go()) == "next=,username=alice,password="
+
+
+def test_check_site() -> None:
+    login = _login("http://127.0.0.1/")
+    bw_fill.check_site(login, "http://127.0.0.1:8000/login")
+    with pytest.raises(bw_fill.FillError) as caught:
+        bw_fill.check_site(login, "https://evil.test/x")
+    assert str(caught.value) == (
+        "this tab is on https://evil.test, which is not one of the item's sites"
+    )
+
+
+def test_the_tabs_url_is_read(chrome_port: int, site: bitwarden_site.Site) -> None:
+    url = f"http://127.0.0.1:{site.port}/login"
+
+    async def go() -> str:
+        target = await cdp_client.create_tab(chrome_port, url)
+        try:
+            while True:  # a new tab has no URL until its first page arrives
+                try:
+                    return str(await bw_fill.tab_url(chrome_port, target))
+                except bw_fill.FillError:
+                    await asyncio.sleep(0.1)
+        finally:
+            await cdp_client.close_tab(chrome_port, target)
+
+    assert asyncio.run(go()) == url

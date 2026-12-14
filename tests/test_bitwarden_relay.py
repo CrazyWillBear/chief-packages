@@ -4,13 +4,16 @@ broker socket (only the vault behind it is fake)."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import os
 import shutil
 import tempfile
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
+import bw_approvals
 import bw_broker
 import bw_match
 import bw_relay
@@ -23,7 +26,11 @@ ITEMS = [{"name": "Example", "sites": ["https://example.com"], "username": "alic
 
 
 LOGIN = bw_vault.Login(
-    "Example", "alice", "pw-SECRET", (bw_match.ItemUri("https://example.com"),)
+    "Example",
+    "alice",
+    "pw-SECRET",
+    (bw_match.ItemUri("https://example.com"),),
+    "id-1",
 )
 
 
@@ -78,13 +85,13 @@ def _call(
     return asyncio.run(go())
 
 
-def test_the_tools_are_vault_list_and_vault_fill_login() -> None:
+def test_the_tools() -> None:
     async def go() -> list[str]:
         server = bw_relay.build_server("/nowhere")
         async with create_connected_server_and_client_session(server) as client:
             return [t.name for t in (await client.list_tools()).tools]
 
-    assert asyncio.run(go()) == ["vault_list", "vault_fill_login"]
+    assert asyncio.run(go()) == ["vault_list", "vault_fill_login", "vault_status"]
 
 
 def test_vault_list_round_trips(socket_path: str) -> None:
@@ -126,16 +133,40 @@ def test_unknown_tool() -> None:
     assert result.isError
 
 
-def _fill(
-    path: str, fill: FakeFill, meta: dict[str, Any] | None
+async def _site(session: str) -> str:
+    return "https://example.com/login"
+
+
+@pytest.fixture
+def approvals(tmp_path: Path) -> Any:
+    directory = tmp_path / "approvals"
+    directory.mkdir()
+    directory.chmod(0o700)
+    return bw_approvals.Approvals(directory, "https://box.example.ts.net/bitwarden")
+
+
+def _grant(approvals: Any) -> None:
+    request_id = approvals.request("id-1", "Example", "https://example.com", "s1")
+    approvals.approve(request_id, bw_approvals.ALWAYS)
+
+
+def _tool(
+    path: str,
+    fill: FakeFill,
+    approvals: Any,
+    meta: dict[str, Any] | None,
+    name: str = "vault_fill_login",
+    arguments: dict[str, Any] | None = None,
 ) -> types.CallToolResult:
     async def go() -> types.CallToolResult:
-        broker = await bw_broker.serve(path, os.getuid(), FakeVault(), fill)
+        broker = await bw_broker.serve(
+            path, os.getuid(), FakeVault(), fill, site=_site, approvals=approvals
+        )
         try:
             server = bw_relay.build_server(path)
             async with create_connected_server_and_client_session(server) as client:
                 return await client.call_tool(
-                    "vault_fill_login", {"item": "Example"}, meta=meta
+                    name, arguments or {"item": "Example"}, meta=meta
                 )
         finally:
             broker.close()
@@ -143,20 +174,45 @@ def _fill(
     return asyncio.run(go())
 
 
-def test_a_fill_goes_to_the_calling_session(socket_path: str) -> None:
+def test_a_fill_goes_to_the_calling_session(socket_path: str, approvals: Any) -> None:
+    _grant(approvals)
     fill = FakeFill()
-    result = _fill(socket_path, fill, {"chief/thread": "s1"})
+    result = _tool(socket_path, fill, approvals, {"chief/thread": "s1"})
     assert not result.isError, _text(result)
     assert _text(result) == "logged_in"
     assert fill.calls == [("s1", LOGIN)]
 
 
-@pytest.mark.parametrize("meta", [None, {"chief/thread": ""}])
-def test_a_fill_without_a_session_is_refused(
-    socket_path: str, meta: dict[str, Any] | None
+def test_a_pending_fill_says_where_to_approve_it(
+    socket_path: str, approvals: Any
 ) -> None:
     fill = FakeFill()
-    result = _fill(socket_path, fill, meta)
+    meta = {"chief/thread": "s1"}
+    result = _tool(socket_path, fill, approvals, meta)
+    assert not result.isError, _text(result)
+    request_id = _text(result).rpartition(" ")[2]
+    assert _text(result) == bw_relay.PENDING.format(
+        link=approvals.link(request_id), id=request_id
+    )
+    assert fill.calls == []
+
+    approvals.approve(request_id, bw_approvals.ONCE)
+    arguments = {"id": request_id}
+    done = _tool(socket_path, fill, approvals, meta, "vault_status", arguments)
+    assert not done.isError, _text(done)
+    assert _text(done) == "logged_in"
+    pinned = dataclasses.replace(LOGIN, approved_site="https://example.com")
+    assert fill.calls == [("s1", pinned)]
+
+
+@pytest.mark.parametrize("meta", [None, {"chief/thread": ""}])
+@pytest.mark.parametrize("name", ["vault_fill_login", "vault_status"])
+def test_a_call_without_a_session_is_refused(
+    socket_path: str, approvals: Any, meta: dict[str, Any] | None, name: str
+) -> None:
+    _grant(approvals)
+    fill = FakeFill()
+    result = _tool(socket_path, fill, approvals, meta, name, {"item": "Example"})
     assert result.isError
     assert "session" in _text(result)
     assert fill.calls == []

@@ -3,8 +3,9 @@
 
 It holds no secrets and makes no decisions: each tool call is one request to the
 broker's socket (``BW_BROKER_SOCKET``), and the broker decides what comes back.
-A fill also names the calling chief session (the ``chief/thread`` request meta),
-so the broker can find its browser tab. stdout belongs to the MCP protocol.
+A fill and its status also name the calling chief session (the ``chief/thread``
+request meta), so the broker can find its browser tab. stdout belongs to the MCP
+protocol.
 """
 
 from __future__ import annotations
@@ -37,7 +38,10 @@ VAULT_FILL_LOGIN_TOOL = types.Tool(
         "login. The broker checks the page's site against the item's sites, "
         "fills username and password and submits, all in one step. Returns "
         "logged_in, needs_code (type the 2FA code into the page), push_prompt "
-        "(tell the owner to approve), or an error. Never returns the password."
+        "(tell the owner to approve), or an error. Unless the owner has chosen "
+        "'always' for the item it returns pending first, with a link: send the "
+        "owner that link, and once they approve call vault_status with the id. "
+        "Never returns the password."
     ),
     inputSchema={
         "type": "object",
@@ -50,8 +54,28 @@ VAULT_FILL_LOGIN_TOOL = types.Tool(
         "required": ["item"],
     },
 )
+VAULT_STATUS_TOOL = types.Tool(
+    name="vault_status",
+    description=(
+        "Follow up a pending vault_fill_login. Once the owner has approved, this "
+        "fills the login into this session's current tab and returns what "
+        "vault_fill_login would. An approval can be used once."
+    ),
+    inputSchema={
+        "type": "object",
+        "properties": {
+            "id": {"type": "string", "description": "the id from the pending reply"}
+        },
+        "required": ["id"],
+    },
+)
+# tool -> the argument it passes on, beside the calling session
+SESSION_TOOLS = {VAULT_FILL_LOGIN_TOOL.name: "item", VAULT_STATUS_TOOL.name: "id"}
+PENDING = (
+    "pending: ask the owner to approve at {link}, then call vault_status with id {id}"
+)
 NO_SESSION = (
-    "error: vault_fill_login needs the calling chief session (set "
+    "error: {name} needs the calling chief session (set "
     "session_context: true on the bitwarden server)"
 )
 NO_BROKER = "error: the bitwarden broker is not running (no socket at {path})"
@@ -103,7 +127,7 @@ def _result(text: str, is_error: bool = False) -> types.CallToolResult:
 
 def build_server(socket_path: str | None) -> Server[Any, Any]:
     server: Server[Any, Any] = Server("bitwarden")
-    tools = [VAULT_LIST_TOOL, VAULT_FILL_LOGIN_TOOL]
+    tools = [VAULT_LIST_TOOL, VAULT_FILL_LOGIN_TOOL, VAULT_STATUS_TOOL]
 
     def calling_thread() -> str | None:
         meta = server.request_context.meta
@@ -123,16 +147,19 @@ def build_server(socket_path: str | None) -> Server[Any, Any]:
         if socket_path is None:
             return _result(NO_SOCKET, is_error=True)
         request = {"op": name}
-        if name == VAULT_FILL_LOGIN_TOOL.name:
+        key = SESSION_TOOLS.get(name)
+        if key is not None:
             thread = calling_thread()
             if thread is None:  # never guess whose tab to fill
-                return _result(NO_SESSION, is_error=True)
-            request["item"] = str((arguments or {}).get("item", ""))
+                return _result(NO_SESSION.format(name=name), is_error=True)
+            request[key] = str((arguments or {}).get(key, ""))
             request["session"] = thread
         reply = await relay(socket_path, request)
         if reply.get("ok") is not True:
             return _result(str(reply.get("error", NO_ANSWER)), is_error=True)
-        if name == VAULT_FILL_LOGIN_TOOL.name:
+        if reply.get("status") == "pending":
+            return _result(PENDING.format(link=reply["link"], id=reply["id"]))
+        if key is not None:
             return _result(str(reply["status"]))
         return _result(json.dumps({"items": reply["items"]}))
 
