@@ -4,8 +4,8 @@ dependencies:
   - screening
 mcp_servers:
   # Informational: install wires the real entry into config.yaml through
-  # scripts/exa_wire.py (it adds the x-api-key header only when the
-  # exa_api_key secret exists, so a keyless install still connects).
+  # scripts/exa_wire.py (it adds the x-api-key header only under EXA_KEY=1,
+  # so a keyless install still connects).
   exa:
     url: https://mcp.exa.ai/mcp?tools=web_search_exa,web_fetch_exa,web_search_advanced_exa
 skills:
