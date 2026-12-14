@@ -122,9 +122,7 @@ def is_gmail_read(tool_name: str) -> bool:
     return True
 
 
-async def screen_gmail(
-    classifier: Any, call: ToolCall, result: str
-) -> PostToolVerdict:
+async def screen_gmail(classifier: Any, call: ToolCall, result: str) -> PostToolVerdict:
     """Screen one Gmail tool result; the post-tool hook's core mechanism.
 
     Returns an :class:`Annotate` (untrusted marker + fence, content kept) when
@@ -142,8 +140,7 @@ async def screen_gmail(
         # Fail safe to clean: a raised/exhausted classifier must not break the
         # turn. Logged and dropped; the result passes through unmodified.
         logger.error(
-            "gmail-inbound-screen classifier failed; passing result through "
-            "unscreened",
+            "gmail-inbound-screen classifier failed; passing result through unscreened",
             exc_info=True,
         )
         return None

@@ -111,8 +111,7 @@ def test_manifest_launch_pins_server_and_keeps_restriction_flags() -> None:
 
     # Launch targets the pinned + patched checkout, not a bare PyPI `uvx`.
     assert any(SERVER_DIR in part for part in command), (
-        f"launch command must reference the pinned server dir {SERVER_DIR!r}: "
-        f"{command}"
+        f"launch command must reference the pinned server dir {SERVER_DIR!r}: {command}"
     )
 
     # The launch runs via `uv run --frozen` — dropping `--frozen` would let the
@@ -187,8 +186,7 @@ def test_pin_commit_matches_the_cloned_tag(pristine_upstream: Path) -> None:
         check=True,
     ).stdout.strip()
     assert head == pin["UPSTREAM_COMMIT"], (
-        f"tag {pin['UPSTREAM_TAG']} resolved to {head}, "
-        f"pinned {pin['UPSTREAM_COMMIT']}"
+        f"tag {pin['UPSTREAM_TAG']} resolved to {head}, pinned {pin['UPSTREAM_COMMIT']}"
     )
 
 

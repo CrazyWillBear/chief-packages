@@ -147,9 +147,7 @@ class AliasFile:
             # line number, matching every other parse diagnostic (the
             # constructor re-checks, but without a line number to attach).
             if not _looks_like_email(addr):
-                raise AliasFileError(
-                    f"line {lineno}: {addr!r} is not an email address"
-                )
+                raise AliasFileError(f"line {lineno}: {addr!r} is not an email address")
             entries[name] = addr
         return cls(entries)
 
