@@ -2,8 +2,9 @@
 
 Secrets travel to ``bw`` only in its environment, never in argv (``ps`` shows
 argv to other users), and nothing ``bw`` prints is ever logged or raised.
-Only :func:`summarize`'s allowlisted fields are listed; a password leaves this
-module only inside a :class:`Login`, for the broker's own fill.
+Only :func:`summarize`'s allowlisted fields are listed; a secret value leaves
+this module only inside a :class:`Login`, for the broker's own fill, or a
+:class:`Secret`, for a run the owner approved.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from bw_match import ItemUri
 
 BW_TIMEOUT_SECONDS = 60
 LOGIN_TYPE = 1
+HIDDEN_FIELD = 1
 
 
 class VaultUnavailable(Exception):
@@ -39,6 +41,13 @@ class Login:
     uris: tuple[ItemUri, ...]
     item_id: str = ""  # what an approval is tied to: a name can be reused
     approved_site: str = ""  # origin the owner approved; the only top page to fill
+
+
+@dataclass(frozen=True)
+class Secret:
+    name: str
+    item_id: str
+    value: str = field(repr=False)
 
 
 @dataclass(frozen=True)
@@ -98,6 +107,27 @@ def login_from_item(item: dict[str, Any]) -> Login:
         uris,
         str(item.get("id") or ""),
     )
+
+
+def secret_from_item(item: dict[str, Any], field_name: str | None) -> Secret:
+    """The item's password, or its hidden custom field called ``field_name``."""
+    name = str(item.get("name"))
+    if field_name is None:
+        value = (item.get("login") or {}).get("password")
+        missing = f"the login {name!r} has no password"
+    else:
+        value = next(
+            (
+                f.get("value")
+                for f in item.get("fields") or []
+                if f.get("type") == HIDDEN_FIELD and f.get("name") == field_name
+            ),
+            None,
+        )
+        missing = f"the login {name!r} has no hidden field {field_name!r}"
+    if not value:
+        raise ItemProblem(missing)
+    return Secret(name, str(item.get("id") or ""), value)
 
 
 async def run_bw(args: list[str], env: dict[str, str]) -> str:
@@ -226,8 +256,8 @@ class BwVault:
             await self.ensure_unlocked()
             return summarize(await self._items())
 
-    async def login(self, name: str) -> Login:
-        """The one shared login called exactly ``name``."""
+    async def _named_item(self, name: str) -> dict[str, Any]:
+        """The one shared login item called exactly ``name``. Hold the lock."""
 
         def named(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
             return [
@@ -236,16 +266,26 @@ class BwVault:
                 if i.get("type") == LOGIN_TYPE and i.get("name") == name
             ]
 
+        found = named(await self._items())
+        if not found:  # it may have been shared since the last sync
+            await self._sync()
+            found = named(await self._items())
+        if not found:
+            raise ItemProblem(f"no login named {name!r} is shared to chief")
+        if len(found) > 1:
+            raise ItemProblem(
+                f"several logins are named {name!r}; ask the owner to rename one"
+            )
+        return found[0]
+
+    async def login(self, name: str) -> Login:
+        """The one shared login called exactly ``name``."""
         async with self._lock:
             await self.ensure_unlocked()
-            found = named(await self._items())
-            if not found:  # it may have been shared since the last sync
-                await self._sync()
-                found = named(await self._items())
-            if not found:
-                raise ItemProblem(f"no login named {name!r} is shared to chief")
-            if len(found) > 1:
-                raise ItemProblem(
-                    f"several logins are named {name!r}; ask the owner to rename one"
-                )
-            return login_from_item(found[0])
+            return login_from_item(await self._named_item(name))
+
+    async def secret(self, name: str, field_name: str | None) -> Secret:
+        """One secret value of the login called exactly ``name``."""
+        async with self._lock:
+            await self.ensure_unlocked()
+            return secret_from_item(await self._named_item(name), field_name)

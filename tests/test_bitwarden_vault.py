@@ -282,3 +282,44 @@ def test_credentials_do_not_print() -> None:
 def test_a_login_carries_the_items_id() -> None:
     assert bw_vault.login_from_item({**LOGIN_ITEM, "id": "abc"}).item_id == "abc"
     assert bw_vault.login_from_item(LOGIN_ITEM).item_id == ""
+
+
+def test_a_secret_is_the_password_unless_a_field_is_named() -> None:
+    item = {**LOGIN_ITEM, "id": "abc"}
+    secret = bw_vault.secret_from_item(item, None)
+    assert (secret.name, secret.item_id, secret.value) == (
+        "Example",
+        "abc",
+        "pw-SECRET",
+    )
+    assert "SECRET" not in repr(secret)
+    assert bw_vault.secret_from_item(item, "pin").value == "field-SECRET"
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        None,
+        [{"type": 0, "name": "pin", "value": "text-SECRET"}],
+        [{"type": 1, "name": "pin", "value": ""}],
+        [{"type": 1, "name": "other", "value": "x"}],
+    ],
+    ids=["none", "not-hidden", "empty", "another-name"],
+)
+def test_only_a_hidden_field_with_a_value_is_a_secret(fields: Any) -> None:
+    with pytest.raises(bw_vault.ItemProblem, match="has no hidden field 'pin'"):
+        bw_vault.secret_from_item({**LOGIN_ITEM, "fields": fields}, "pin")
+
+
+def test_a_login_without_a_password_has_no_secret() -> None:
+    with pytest.raises(bw_vault.ItemProblem, match="has no password"):
+        bw_vault.secret_from_item({**LOGIN_ITEM, "login": {}}, None)
+
+
+def test_a_secret_is_found_by_name_as_a_login_is(tmp_path: Path) -> None:
+    bw = FakeBw()
+    vault = _vault(bw, Clock(), tmp_path)
+    assert asyncio.run(vault.secret("Example", "pin")).value == "field-SECRET"
+    assert bw.commands() == ["status", "config", "login", "unlock", "sync", "list"]
+    with pytest.raises(bw_vault.ItemProblem, match="no login named"):
+        asyncio.run(vault.secret("Card", None))
