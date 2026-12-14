@@ -415,3 +415,40 @@ def test_a_create_request_keeps_the_username(
     request = approvals.get(request_id)
     assert request is not None
     assert request.username == "bob@example.com"
+
+
+def test_an_unfinished_rotation_blocks_all_but_an_approved_retry(
+    approvals: bw_approvals.Approvals, directory: Path, clock: Clock
+) -> None:
+    assert approvals.begin_rotation("id-1", retry=False) is False
+    assert approvals.unfinished("id-1") and not approvals.unfinished("id-2")
+    with pytest.raises(bw_approvals.ApprovalError, match="under way"):
+        approvals.begin_rotation("id-1", retry=True)
+    waiting = [
+        approvals.request("id-1", "Example", "https://example.com", "s1", action)
+        for action in (bw_approvals.ROTATE, bw_approvals.RETRY)
+    ]
+    fill = approvals.request("id-1", "Example", "https://example.com", "s1")
+    approvals.end_rotation("id-1", unfinished=True)
+    assert [approvals.get(r) for r in waiting] == [None, None]
+    assert approvals.get(fill) is not None
+    restarted = bw_approvals.Approvals(
+        directory, URL, clock
+    )  # the mark outlives the broker
+    with pytest.raises(bw_approvals.ApprovalError, match="did not finish"):
+        restarted.begin_rotation("id-1", retry=False)
+    assert restarted.begin_rotation("id-1", retry=True) is True
+    restarted.end_rotation("id-1", unfinished=False)
+    assert not restarted.unfinished("id-1")
+
+
+def test_a_retry_cannot_be_approved_always(
+    approvals: bw_approvals.Approvals,
+) -> None:
+    request_id = approvals.request(
+        "id-1", "Example", "https://example.com", "s1", bw_approvals.RETRY
+    )
+    with pytest.raises(bw_approvals.ApprovalError, match="only once"):
+        approvals.approve(request_id, bw_approvals.ALWAYS)
+    assert approvals.list_standing() == []
+    approvals.approve(request_id, bw_approvals.ONCE)

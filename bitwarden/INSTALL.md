@@ -14,8 +14,13 @@ The broker saves new logins into one shared collection: pass its id as `--collec
 Without it `vault_create_login` is refused. The Bitwarden account the broker logs in as
 needs "can edit" on that collection, for new logins and for password changes.
 
-The vault is always written first. A password change keeps the old password in the item's
-password history, so a site that did not take the new one can be fixed by hand.
+The vault is written before the site, but only once the tab is seen to have the sign-up or
+change-password form. A password change keeps the old password in the item's password
+history, so a site that did not take the new one can be fixed by hand.
+
+That history holds only 5 passwords. So when a password change does not finish, the broker
+will not change that item again, "always" or not, until the owner approves another try.
+The approval page says so. Approve only once the password in Bitwarden logs in to the site.
 
 ## Approvals without HTTPS: PIN (weaker)
 

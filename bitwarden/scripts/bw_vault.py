@@ -33,6 +33,10 @@ class VaultUnavailable(Exception):
     pass
 
 
+class EditUnconfirmed(VaultUnavailable):
+    """An edit was sent: the vault may or may not have changed."""
+
+
 class ItemProblem(Exception):
     """Why a login cannot be filled; safe to show chief."""
 
@@ -313,7 +317,8 @@ class BwVault:
 
     async def set_password(self, item_id: str, password: str) -> str:
         """Change the item's password and return the old one, which ``bw`` keeps
-        in the item's history; anything else is a failure."""
+        in the item's history; anything else is a failure. ``EditUnconfirmed``
+        unless nothing was sent."""
 
         async def read() -> dict[str, Any]:
             item: dict[str, Any] = _parse(
@@ -328,13 +333,16 @@ class BwVault:
                 raise ItemProblem(f"{item.get('name')!r} is not a login")
             old = login_from_item(item).password
             changed = {**item, "login": {**item["login"], "password": password}}
-            await self._run("edit", "item", item_id, stdin=_encode(changed))
-            saved = await read()
+            try:
+                await self._run("edit", "item", item_id, stdin=_encode(changed))
+                saved = await read()
+            except VaultUnavailable as exc:
+                raise EditUnconfirmed(str(exc)) from None
             history = saved.get("passwordHistory") or [{}]
             if (saved.get("login") or {}).get("password") != password or history[0].get(
                 "password"
             ) != old:
-                raise VaultUnavailable(
+                raise EditUnconfirmed(
                     "bw edit did not keep the new password and the old one"
                 )
             return old

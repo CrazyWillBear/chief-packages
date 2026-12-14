@@ -344,8 +344,29 @@ def test_set_password_refuses_an_edit_that_lost_the_old_one(tmp_path: Path) -> N
     bw = FakeBw()
     bw.items = [{**LOGIN_ITEM, "id": "id-1", "passwordHistory": []}]
     bw.keep_history = False
-    with pytest.raises(bw_vault.VaultUnavailable, match="did not keep"):
+    with pytest.raises(bw_vault.EditUnconfirmed, match="did not keep"):
         asyncio.run(_writing_vault(bw, tmp_path).set_password("id-1", "new-SECRET"))
+
+
+@pytest.mark.parametrize("fails", ["get", "edit"])
+def test_set_password_says_whether_the_edit_was_sent(
+    tmp_path: Path, fails: str
+) -> None:
+    bw = FakeBw()
+    bw.items = [{**LOGIN_ITEM, "id": "id-1"}]
+
+    async def failing(
+        args: list[str], env: dict[str, str], stdin: bytes | None = None
+    ) -> str:
+        if args[1] == fails:
+            raise bw_vault.VaultUnavailable(f"bw {fails} failed (exit 1)")
+        return await bw(args, env, stdin)
+
+    vault = _writing_vault(bw, tmp_path)
+    vault._runner = failing
+    with pytest.raises(bw_vault.VaultUnavailable) as caught:
+        asyncio.run(vault.set_password("id-1", "new-SECRET"))
+    assert isinstance(caught.value, bw_vault.EditUnconfirmed) == (fails == "edit")
 
 
 @pytest.mark.parametrize(

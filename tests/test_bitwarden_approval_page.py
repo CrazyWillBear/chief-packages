@@ -533,3 +533,16 @@ def test_the_page_says_what_is_being_approved(
     for expected in shown:
         assert expected in text
     assert ("Username" in text) == (username is not None)
+
+
+def test_a_retry_after_a_failed_change_is_warned_about_and_once_only(
+    approval_dir: Path,
+) -> None:
+    approvals = bw_approvals.Approvals(approval_dir, "https://box.example.ts.net")
+    request_id = approvals.request(
+        "id-1", "Example", "https://example.com", "s1", bw_approvals.RETRY
+    )
+    page = TestClient(bw_approval_page.build_app(approvals))
+    text = page.get(f"/approve/{request_id}").text
+    assert "did not finish" in text and "logs in to the site" in text
+    assert ">Once<" in text and "Always" not in text

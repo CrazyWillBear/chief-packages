@@ -327,6 +327,44 @@ def _set(port: int, url: str, new: str = NEW_PASSWORD, old: str | None = None) -
     asyncio.run(go())
 
 
+@pytest.mark.parametrize(
+    "page,mode,found",
+    [
+        ("/change-password", "change", True),
+        ("/signup", "signup", True),
+        ("/login", "change", False),
+        ("/home", "signup", False),
+    ],
+)
+def test_a_form_is_looked_for_without_touching_it(
+    chrome_port: int,
+    site: bitwarden_site.Site,
+    monkeypatch: pytest.MonkeyPatch,
+    page: str,
+    mode: str,
+    found: bool,
+) -> None:
+    monkeypatch.setattr(bw_fill, "SETTLE_SECONDS", 1.0)
+
+    async def go() -> str:
+        url = f"http://127.0.0.1:{site.port}{page}"
+        target = await cdp_client.create_tab(chrome_port, url)
+        try:
+            login = _login("http://127.0.0.1/")
+            if found:
+                await bw_fill.check_form_in_tab(chrome_port, target, login, mode)
+            else:
+                with pytest.raises(bw_fill.FillError, match="form found on"):
+                    await bw_fill.check_form_in_tab(chrome_port, target, login, mode)
+            return await _inputs(chrome_port, target)
+        finally:
+            await cdp_client.close_tab(chrome_port, target)
+
+    typed = asyncio.run(go())
+    assert all(field.endswith("=") for field in typed.split(",") if field)
+    assert site.posts == []
+
+
 def test_a_signup_form_gets_the_new_password_twice(
     chrome_port: int, site: bitwarden_site.Site
 ) -> None:

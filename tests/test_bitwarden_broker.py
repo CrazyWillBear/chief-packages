@@ -140,6 +140,13 @@ class FakeWrite:
         self.events = events
         self.error: Exception | None = None
         self.calls: list[tuple[str, Any, str | None]] = []
+        self.no_form: Exception | None = None
+        self.checked: list[tuple[str, Any, str]] = []
+
+    async def check(self, session: str, login: Any, mode: str) -> None:
+        self.checked.append((session, login, mode))
+        if self.no_form is not None:
+            raise self.no_form
 
     async def __call__(self, session: str, login: Any, old: str | None) -> None:
         self.events.append("write")
@@ -1011,3 +1018,81 @@ def test_no_writing_without_a_writer(broker: Broker) -> None:
 
     broker.run(scenario)
     assert broker.vault.calls == 0
+
+
+@pytest.mark.parametrize(
+    "data,mode", [(CREATE, "signup"), (ROTATE, "change")], ids=["create", "rotate"]
+)
+def test_a_page_without_the_form_leaves_the_vault_alone(
+    broker: Broker, data: bytes, mode: str
+) -> None:
+    broker.write.no_form = bw_fill.FillError("no form here")
+
+    async def scenario() -> None:
+        reply = await _approved(broker, data, bw_approvals.ALWAYS)
+        assert reply == {"ok": False, "error": "error: no form here"}
+        assert await broker.ask(data) == reply  # under "always", any number of times
+
+    broker.run(scenario)
+    assert broker.vault.events == [] and broker.write.calls == []
+    assert [checked for _, _, checked in broker.write.checked] == [mode, mode]
+    assert not broker.approvals.unfinished("id-1")
+
+
+def test_after_a_failed_rotate_no_standing_or_older_approval_rotates_again(
+    broker: Broker,
+) -> None:
+    async def scenario() -> None:
+        older = (await broker.ask(ROTATE))["id"]
+        broker.approvals.approve(older, bw_approvals.ONCE)
+        broker.write.error = bw_fill.FillError("x")
+        reply = await _approved(broker, ROTATE, bw_approvals.ALWAYS)
+        assert "vault updated, site not changed" in reply["error"]
+        assert "until the owner approves" in reply["error"]
+        assert await broker.ask(_status_of(older)) == {
+            "ok": False,
+            "error": f"error: {bw_approvals.UNKNOWN}",
+        }
+        for _ in range(3):
+            reply = await broker.ask(ROTATE)
+            assert reply["status"] == "pending", reply
+            assert broker.approvals.get(reply["id"]).action == bw_approvals.RETRY
+
+    broker.run(scenario)
+    assert broker.vault.events == ["save", "write"]
+
+
+def test_an_approved_retry_that_works_unblocks_the_item(broker: Broker) -> None:
+    async def scenario() -> None:
+        broker.write.error = bw_fill.FillError("x")
+        assert not (await _approved(broker, ROTATE, bw_approvals.ALWAYS))["ok"]
+        assert not (await _approved(broker, ROTATE))["ok"]  # the retry fails too
+        broker.write.error = None
+        assert (await _approved(broker, ROTATE))["status"] == "rotated"
+        assert (await broker.ask(ROTATE))["status"] == "rotated"  # "always" again
+
+    broker.run(scenario)
+
+
+@pytest.mark.parametrize(
+    "error,blocked",
+    [
+        (bw_vault.VaultUnavailable("bw get failed (exit 1)"), False),
+        (bw_vault.EditUnconfirmed("bw edit failed (exit 1)"), True),
+        (RuntimeError("pw-SECRET"), True),
+    ],
+    ids=["nothing-sent", "edit-unconfirmed", "unknown"],
+)
+def test_a_save_that_may_have_happened_blocks_the_next_rotate(
+    broker: Broker, error: Exception, blocked: bool
+) -> None:
+    broker.vault.save_error = error
+
+    async def scenario() -> None:
+        reply = await _approved(broker, ROTATE)
+        assert reply["ok"] is False
+        said = "until the owner approves" in reply["error"]
+        assert said == isinstance(error, bw_vault.EditUnconfirmed)
+
+    broker.run(scenario)
+    assert broker.approvals.unfinished("id-1") == blocked

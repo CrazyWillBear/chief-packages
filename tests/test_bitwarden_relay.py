@@ -52,6 +52,9 @@ class FakeVault:
 
 
 class FailingWrite:
+    async def check(self, session: str, login: Any, mode: str) -> None:
+        pass
+
     async def __call__(self, session: str, login: Any, old: str | None) -> None:
         raise bw_fill.FillError("x")
 

@@ -25,6 +25,7 @@ from bw_approvals import (
     ONCE,
     PASSKEY,
     PIN,
+    RETRY,
     ROTATE,
     ApprovalError,
     Approvals,
@@ -71,6 +72,13 @@ ACTIONS = {
     ROTATE: (
         "change password: save a new generated password to the vault (the old one "
         "stays in its history), then fill the change-password form and submit"
+    ),
+    RETRY: (
+        "change password AGAIN: the last change did not finish, so the password in "
+        "Bitwarden may not be the site's. Approve only once it logs in to the site "
+        "(if it does not, first put the old one from its password history back). A "
+        "new generated password is then saved and filled into the change-password "
+        "form"
     ),
 }
 
@@ -223,10 +231,13 @@ def build_app(approvals: Approvals, mode: str = PASSKEY) -> Starlette:
             entry = (
                 "<p>Approved with a PIN, which is weaker than a passkey.</p>"
             ) + PIN_INPUT
+        choices = [(ONCE, "Once"), (ALWAYS, "Always (60 days)")]
+        if found.action == RETRY:
+            del choices[1]
         buttons = "".join(
             f"<button onclick=\"act(() => {send}('{choice}'), 'Approved.')\">"
             f"{label}</button>"
-            for choice, label in ((ONCE, "Once"), (ALWAYS, "Always (60 days)"))
+            for choice, label in choices
         )
         return _html("Approve a login?", rows + entry + buttons)
 

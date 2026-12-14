@@ -401,20 +401,12 @@ async def _form_gone(page: Page, mode: str, settle: float) -> None:
         raise FillError(f"the site still shows the {form} form after submitting")
 
 
-async def fill_new_password(
-    page: Page,
-    login: Login,
-    old_password: str | None,
-    settle: float = SETTLE_SECONDS,
-) -> None:
-    """Fill ``login.password`` as a new password and submit: a sign-up when there
-    is no ``old_password``, else a password change."""
-    mode = "signup" if old_password is None else "change"
+async def _find_form(page: Page, login: Login, mode: str, settle: float) -> Scan:
+    """The frame with a usable sign-up or change-password form; else why not."""
 
     def has_form(seen: dict[str, Any]) -> bool:
         return bool(seen[mode])
 
-    await page.send("Emulation.setFocusEmulationEnabled", {"enabled": True})
     scan = await _poll(
         page, login, lambda s: s.ready and has_form(s.seen), settle, has_form
     )
@@ -425,6 +417,20 @@ async def fill_new_password(
         raise FillError(f"no {FORMS[mode]} form found on {where}")
     if scan.seen[mode] > 2:
         raise FillError(f"the {FORMS[mode]} form has too many new password fields")
+    return scan
+
+
+async def fill_new_password(
+    page: Page,
+    login: Login,
+    old_password: str | None,
+    settle: float = SETTLE_SECONDS,
+) -> None:
+    """Fill ``login.password`` as a new password and submit: a sign-up when there
+    is no ``old_password``, else a password change."""
+    mode = "signup" if old_password is None else "change"
+    await page.send("Emulation.setFocusEmulationEnabled", {"enabled": True})
+    scan = await _find_form(page, login, mode, settle)
     typed = False
     try:
         if old_password is None:
@@ -464,6 +470,18 @@ async def fill_in_tab(cdp_port: int, target_id: str, login: Login) -> str:
     conn = await cdp_client.CdpConnection.open(url)
     try:
         return await fill_login(conn, login)
+    finally:
+        await conn.close()
+
+
+async def check_form_in_tab(
+    cdp_port: int, target_id: str, login: Login, mode: str
+) -> None:
+    """Raise unless the tab has a ``signup`` or ``change`` form; types nothing."""
+    url = await cdp_client.page_ws_url(cdp_port, target_id)
+    conn = await cdp_client.CdpConnection.open(url)
+    try:
+        await _find_form(conn, login, mode, SETTLE_SECONDS)
     finally:
         await conn.close()
 

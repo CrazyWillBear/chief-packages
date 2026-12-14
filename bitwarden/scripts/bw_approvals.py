@@ -35,12 +35,20 @@ ENROLL_SECONDS = 900
 PRUNE_SECONDS = 1800  # after creation, a request record is dropped
 PASSKEY, PIN = "passkey", "pin"
 FILL, CREATE, ROTATE = "fill_login", "create_login", "rotate"
+RETRY = "rotate_again"  # a rotate after one that did not finish; only ever once
+ROTATIONS = (ROTATE, RETRY)
 PIN_FILE = "pin.json"
 PIN_ITERATIONS = 600_000
 PIN_MAX_MISSES = 5  # in a row; then locked until a new PIN is set
 
 UNKNOWN = "no such approval request, or it has expired; ask again"
 USED = "this approval was already used; ask again"
+BUSY = "a password change for this item is already under way"
+UNFINISHED = (
+    "the last password change for this item did not finish; ask again, so the "
+    "owner can approve another try"
+)
+ONCE_ONLY = "this can be approved only once"
 LOCKED = "approvals are locked after too many wrong PINs; the owner must set a new PIN"
 
 
@@ -119,6 +127,7 @@ class Approvals:
         self._directory = directory
         self._url = url.rstrip("/")
         self._clock = clock
+        self._rotating: set[str] = set()  # item ids, while the broker is at it
 
     @property
     def origin(self) -> str:
@@ -280,6 +289,8 @@ class Approvals:
             raise ApprovalError("unknown choice")
         state = self._load()
         record = self._need(state, request_id, "pending")
+        if choice == ALWAYS and record["action"] == RETRY:
+            raise ApprovalError(ONCE_ONLY)
         now = self._clock()
         record.update(state="approved", choice=choice, approved_at=now)
         if choice == ALWAYS:
@@ -340,6 +351,46 @@ class Approvals:
             approval=ALWAYS,
         )
         return True
+
+    # A rotate writes the vault before the site, and ``bw`` keeps only the last 5
+    # passwords: repeating one that failed would push the site's real password out
+    # of the history. So an item is marked before its vault write, and while the
+    # mark stays only an approval of a ``RETRY`` changes it again.
+
+    def unfinished(self, item_id: str) -> bool:
+        return item_id in self._load().get("unfinished", [])
+
+    def begin_rotation(self, item_id: str, retry: bool) -> bool:
+        """Mark the item before its vault write; returns the mark it had."""
+        if item_id in self._rotating:
+            raise ApprovalError(BUSY)
+        state = self._load()
+        marks = state.get("unfinished", [])
+        was = item_id in marks
+        if was and not retry:
+            raise ApprovalError(UNFINISHED)
+        state["unfinished"] = sorted({*marks, item_id})
+        self._save(state)
+        self._rotating.add(item_id)
+        return was
+
+    def end_rotation(self, item_id: str, unfinished: bool) -> None:
+        """Keep or lift the mark. Keeping it drops every rotate still waiting:
+        those were asked for, or approved, before this one ended."""
+        self._rotating.discard(item_id)
+        state = self._load()
+        marks = set(state.get("unfinished", [])) - {item_id}
+        if unfinished:
+            marks.add(item_id)
+            state["requests"] = {
+                request_id: r
+                for request_id, r in state["requests"].items()
+                if r["state"] == "used"
+                or r["item_id"] != item_id
+                or r["action"] not in ROTATIONS
+            }
+        state["unfinished"] = sorted(marks)
+        self._save(state)
 
     def set_pin(self, pin: str) -> None:
         """Keep a slow hash of ``pin``; a new ``id`` lifts any lockout."""

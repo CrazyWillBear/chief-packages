@@ -40,17 +40,20 @@ from bw_approvals import (
     CREATE,
     FILL,
     PASSKEY,
+    RETRY,
     ROTATE,
+    ROTATIONS,
     UNKNOWN,
     ApprovalError,
     Approvals,
     approval_mode,
 )
-from bw_match import origin
+from bw_match import ItemUri, origin
 from bw_peer import peer_uid
 from bw_protocol import MAX_REQUEST_BYTES, BadRequest, encode, read_request
 from bw_vault import (
     BwVault,
+    EditUnconfirmed,
     ItemProblem,
     Login,
     VaultUnavailable,
@@ -93,6 +96,10 @@ ROTATE_SAVE_FAILED = (
     "touched. If {item}'s password changed anyway, its old one is first in its "
     "password history."
 )
+ROTATE_UNFINISHED = (
+    " The broker will not change {item}'s password again until the owner approves "
+    "another try, after checking that the password in Bitwarden logs in to the site."
+)
 ROTATE_SITE_FAILED = (
     "error: vault updated, site not changed: the new password for {item} is saved "
     "in Bitwarden and the old one is first in its password history, but changing it "
@@ -100,6 +107,7 @@ ROTATE_SITE_FAILED = (
     "password from the item's password history and change it to the item's current "
     "password, or put the old password back as the item's password. If the site did "
     "take the new password, nothing needs fixing: check with vault_fill_login."
+    + ROTATE_UNFINISHED
 )
 FILL_TIMEOUT_SECONDS = 60
 FILLS_PER_HOUR = 20
@@ -107,11 +115,18 @@ APPROVAL_PORT = 8132
 
 # (session, login) -> ``logged_in``, ``needs_code`` or ``push_prompt``
 Fill = Callable[[str, Login], Awaitable[str]]
-# (session, login, old password): fill ``login.password`` as a new one; with no
-# old password it is a sign-up
-Write = Callable[[str, Login, str | None], Awaitable[None]]
 # session -> the URL of its tab's top page
 Site = Callable[[str], Awaitable[str]]
+
+
+class Write(Protocol):
+    """Puts a new password into the session's tab."""
+
+    async def check(self, session: str, login: Login, mode: str) -> None:
+        """Raise unless the tab has a ``signup`` or ``change`` form."""
+
+    async def __call__(self, session: str, login: Login, old: str | None) -> None:
+        """Fill ``login.password`` as a new one; with no ``old``, it is a sign-up."""
 
 
 class Vault(Protocol):
@@ -171,15 +186,22 @@ def tab_filler(tab_socket: Path, cdp_port: int) -> Fill:
     return fill
 
 
-def tab_writer(tab_socket: Path, cdp_port: int) -> Write:
-    """Fill a new password into the tab the browser host says the session has."""
+class TabWriter:
+    """Writes into the tab the browser host says the session has."""
 
-    async def write(session: str, login: Login, old: str | None) -> None:
+    def __init__(self, tab_socket: Path, cdp_port: int) -> None:
+        self.tab_socket = tab_socket
+        self.cdp_port = cdp_port
+
+    async def check(self, session: str, login: Login, mode: str) -> None:
         with _reaching_the_tab():
-            target = await tab_lookup.lookup(tab_socket, session)
-            await bw_fill.set_password_in_tab(cdp_port, target, login, old)
+            target = await tab_lookup.lookup(self.tab_socket, session)
+            await bw_fill.check_form_in_tab(self.cdp_port, target, login, mode)
 
-    return write
+    async def __call__(self, session: str, login: Login, old: str | None) -> None:
+        with _reaching_the_tab():
+            target = await tab_lookup.lookup(self.tab_socket, session)
+            await bw_fill.set_password_in_tab(self.cdp_port, target, login, old)
 
 
 def tab_site(tab_socket: Path, cdp_port: int) -> Site:
@@ -291,6 +313,16 @@ async def _run_create(
     write: Write,
 ) -> dict[str, Any]:
     """Save a login with a new password, and only then fill the sign-up form."""
+    wanted = Login(
+        name,
+        username,
+        "",
+        (ItemUri(approved_site),),
+        approved_site=approved_site,
+    )
+    await asyncio.wait_for(
+        write.check(session, wanted, "signup"), FILL_TIMEOUT_SECONDS
+    )  # no form, no new item
     approvals.audit(
         "create",
         item=name,
@@ -322,8 +354,12 @@ async def _run_rotate(
     vault: Vault,
     approvals: Approvals,
     write: Write,
+    retry: bool = False,
 ) -> dict[str, Any]:
     """Save a new password, and only then change it on the site."""
+    await asyncio.wait_for(
+        write.check(session, login, "change"), FILL_TIMEOUT_SECONDS
+    )  # no form, no vault write
     approvals.audit(
         "rotate",
         item=login.name,
@@ -333,17 +369,35 @@ async def _run_rotate(
         approval=approval,
     )
     password = generate_password()
+    was_unfinished = approvals.begin_rotation(login.item_id, retry)
+    unfinished = True  # unless it is known better: the vault may hold an unused one
     try:
-        old = await vault.set_password(login.item_id, password)
-    except VaultUnavailable as exc:
-        logger.warning("vault unavailable: %s", exc)
-        return _error(ROTATE_SAVE_FAILED.format(item=login.name))
-    reason = await _write_site(write, session, replace(login, password=password), old)
-    if reason is not None:
-        return _error(
-            ROTATE_SITE_FAILED.format(item=login.name, site=origin(url), reason=reason)
-        )
-    return {"ok": True, "status": "rotated"}
+        try:
+            old = await vault.set_password(login.item_id, password)
+        except EditUnconfirmed as exc:
+            logger.warning("vault unavailable: %s", exc)
+            return _error(
+                (ROTATE_SAVE_FAILED + ROTATE_UNFINISHED).format(item=login.name)
+            )
+        except VaultUnavailable as exc:
+            logger.warning("vault unavailable: %s", exc)
+            unfinished = was_unfinished  # nothing was sent
+            return _error(ROTATE_SAVE_FAILED.format(item=login.name))
+        except ItemProblem:
+            unfinished = was_unfinished
+            raise
+        changed = replace(login, password=password)
+        reason = await _write_site(write, session, changed, old)
+        if reason is not None:
+            return _error(
+                ROTATE_SITE_FAILED.format(
+                    item=login.name, site=origin(url), reason=reason
+                )
+            )
+        unfinished = False
+        return {"ok": True, "status": "rotated"}
+    finally:
+        approvals.end_rotation(login.item_id, unfinished)
 
 
 async def _create_login(
@@ -386,11 +440,14 @@ async def _rotate(
     url = await _locate(session, login, site)
     if not isinstance(url, str):
         return url
-    if approvals.standing(login.item_id, ROTATE):
+    action = ROTATE
+    if approvals.unfinished(login.item_id):
+        action = RETRY  # no "always" covers it: the owner has to look first
+    elif approvals.standing(login.item_id, ROTATE):
         approvals.use_standing(login.item_id, ROTATE)
         return await _run_rotate(login, session, url, ALWAYS, vault, approvals, write)
     request_id = approvals.request(
-        login.item_id, login.name, origin(url), session, ROTATE
+        login.item_id, login.name, origin(url), session, action
     )
     return _pending(request_id, approvals)
 
@@ -442,11 +499,14 @@ async def _status(
         return url
     if approved.action == FILL:
         return await _run_fill(login, session, url, choice, approvals, fill)
-    if approved.action != ROTATE:
+    if approved.action not in ROTATIONS:
         return _error(f"error: {UNKNOWN}")
     if write is None:
         return _error(NO_WRITE)
-    return await _run_rotate(login, session, url, choice, vault, approvals, write)
+    retry = approved.action == RETRY
+    return await _run_rotate(
+        login, session, url, choice, vault, approvals, write, retry
+    )
 
 
 async def _guarded(work: Awaitable[dict[str, Any]]) -> dict[str, Any]:
@@ -632,7 +692,7 @@ def main(argv: list[str]) -> int:
     if args.tab_socket:
         fill = tab_filler(args.tab_socket, args.cdp_port)
         site = tab_site(args.tab_socket, args.cdp_port)
-        write = tab_writer(args.tab_socket, args.cdp_port)
+        write = TabWriter(args.tab_socket, args.cdp_port)
         approvals = Approvals(args.approvals, args.approval_url)
     limit = FillLimit(args.fills_per_hour)
     asyncio.run(

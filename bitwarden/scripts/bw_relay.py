@@ -93,9 +93,9 @@ VAULT_ROTATE_TOOL = types.Tool(
         "Change a shared login's password on the change-password page open in this "
         "session's browser tab. The broker makes a new password, saves it to the "
         "vault first (the old one stays in the item's password history), then "
-        "fills the form and submits. Returns rotated, or an error. "
-        + _APPROVAL
-        + _HALF_DONE
+        "fills the form and submits. Returns rotated, or an error. After a change "
+        "that did not finish, the owner must approve the next one, even under "
+        "'always'. " + _APPROVAL + _HALF_DONE
     ),
     inputSchema={
         "type": "object",
