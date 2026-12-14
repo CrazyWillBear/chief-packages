@@ -5,7 +5,7 @@ dependencies:
 mcp_servers:
   # Informational: install (#34) wires the real entry into config.yaml with
   # absolute paths and the BW_BROKER_SOCKET env. It must also set
-  # `session_context: true`, or vault_fill_login refuses every call.
+  # `session_context: true`, or vault_fill_login and vault_status refuse every call.
   bitwarden:
     command:
       - .venv/bin/python

@@ -3,28 +3,36 @@
 
 It runs as its own user and answers one request per connection on a unix
 socket. The kernel says who is calling; anyone but ``--allowed-uid`` is refused
-before a byte of their request is read. Fills drive Chrome with playwright's CDP
-client, so ``playwright/scripts`` must be importable, with ``httpx`` and
-``websockets``.
+before a byte of their request is read. A fill needs the owner's passkey approval
+(``bw_approvals``), given on the page served on ``127.0.0.1:--approval-port``.
+Fills drive Chrome with playwright's CDP client, so ``playwright/scripts`` must
+be importable, with ``httpx`` and ``websockets``; the page needs ``starlette``,
+``uvicorn`` and ``webauthn``.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import logging
 import os
 import sys
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
 from typing import Any, Protocol
+from urllib.parse import urlsplit
 
+import bw_approval_page
 import bw_fill
 import cdp_client
 import httpx
 import tab_lookup
+import uvicorn
+from bw_approvals import ALWAYS, ApprovalError, Approvals
+from bw_match import origin
 from bw_peer import peer_uid
 from bw_protocol import MAX_REQUEST_BYTES, BadRequest, encode, read_request
 from bw_vault import (
@@ -50,11 +58,16 @@ FILL_TIMED_OUT = "error: the fill timed out"
 NO_TAB = (
     "error: this session has no browser tab; open the login page in the browser first"
 )
+NO_ID = "error: this login has no id"
+ITEM_CHANGED = "error: the item changed since it was approved; ask again"
 FILL_TIMEOUT_SECONDS = 60
 FILLS_PER_HOUR = 20
+APPROVAL_PORT = 8132
 
 # (session, login) -> ``logged_in``, ``needs_code`` or ``push_prompt``
 Fill = Callable[[str, Login], Awaitable[str]]
+# session -> the URL of its tab's top page
+Site = Callable[[str], Awaitable[str]]
 
 
 class Vault(Protocol):
@@ -87,33 +100,129 @@ class FillLimit:
         return True
 
 
+@contextlib.contextmanager
+def _reaching_the_tab() -> Iterator[None]:
+    try:
+        yield
+    except (cdp_client.CdpError, httpx.HTTPError, OSError):
+        raise bw_fill.FillError(
+            "the session's browser tab could not be reached"
+        ) from None
+
+
 def tab_filler(tab_socket: Path, cdp_port: int) -> Fill:
     """Fill into the tab the browser host says the session has."""
 
     async def fill(session: str, login: Login) -> str:
-        try:
+        with _reaching_the_tab():
             target = await tab_lookup.lookup(tab_socket, session)
             return str(await bw_fill.fill_in_tab(cdp_port, target, login))
-        except (cdp_client.CdpError, httpx.HTTPError, OSError):
-            raise bw_fill.FillError(
-                "the session's browser tab could not be reached"
-            ) from None
 
     return fill
+
+
+def tab_site(tab_socket: Path, cdp_port: int) -> Site:
+    """Where the session's tab is."""
+
+    async def site(session: str) -> str:
+        with _reaching_the_tab():
+            target = await tab_lookup.lookup(tab_socket, session)
+            return await bw_fill.tab_url(cdp_port, target)
+
+    return site
 
 
 def _error(message: str) -> dict[str, Any]:
     return {"ok": False, "error": message}
 
 
-async def _fill(item: str, session: str, vault: Vault, fill: Fill) -> dict[str, Any]:
+def _pending(request_id: str, approvals: Approvals) -> dict[str, Any]:
+    link = approvals.link(request_id)
+    return {"ok": True, "status": "pending", "id": request_id, "link": link}
+
+
+async def _locate(session: str, login: Login, site: Site) -> str | dict[str, Any]:
+    """The session's tab URL, if it is one of the item's sites; else why not."""
     try:
-        login = await vault.login(item)
-        status = await asyncio.wait_for(fill(session, login), FILL_TIMEOUT_SECONDS)
-    except (ItemProblem, bw_fill.FillError) as exc:
-        return _error(f"error: {exc}")
+        url = await asyncio.wait_for(site(session), FILL_TIMEOUT_SECONDS)
+        bw_fill.check_site(login, url)
     except LookupError:
         return _error(NO_TAB)
+    except bw_fill.FillError as exc:
+        return _error(f"error: {exc}")
+    return url
+
+
+async def _run_fill(
+    login: Login,
+    session: str,
+    url: str,
+    approval: str,
+    approvals: Approvals,
+    fill: Fill,
+) -> dict[str, Any]:
+    approvals.audit(  # first: a fill that fails may still have typed something
+        "fill",
+        item=login.name,
+        item_id=login.item_id,
+        site=origin(url),
+        session=session,
+        approval=approval,
+    )
+    status = await asyncio.wait_for(fill(session, login), FILL_TIMEOUT_SECONDS)
+    return {"ok": True, "status": status}
+
+
+async def _fill_login(
+    request: dict[str, str],
+    vault: Vault,
+    fill: Fill,
+    site: Site,
+    approvals: Approvals,
+) -> dict[str, Any]:
+    session = request["session"]
+    login = await vault.login(request["item"])
+    if not login.item_id:
+        return _error(NO_ID)
+    url = await _locate(session, login, site)
+    if not isinstance(url, str):
+        return url
+    if approvals.standing(login.item_id):
+        approvals.use_standing(login.item_id)
+        return await _run_fill(login, session, url, ALWAYS, approvals, fill)
+    request_id = approvals.request(login.item_id, login.name, origin(url), session)
+    return _pending(request_id, approvals)
+
+
+async def _status(
+    request: dict[str, str],
+    vault: Vault,
+    fill: Fill,
+    site: Site,
+    approvals: Approvals,
+) -> dict[str, Any]:
+    """Where an approved fill runs."""
+    request_id, session = request["id"], request["session"]
+    if approvals.status(request_id, session) == "pending":
+        return _pending(request_id, approvals)
+    approved = approvals.claim(request_id, session)  # spent, whatever happens next
+    login = await vault.login(approved.item)
+    if login.item_id != approved.item_id:
+        return _error(ITEM_CHANGED)
+    url = await _locate(session, login, site)
+    if not isinstance(url, str):
+        return url
+    choice = str(approved.choice)
+    if choice == ALWAYS and approvals.standing(login.item_id):
+        approvals.use_standing(login.item_id)
+    return await _run_fill(login, session, url, choice, approvals, fill)
+
+
+async def _guarded(work: Awaitable[dict[str, Any]]) -> dict[str, Any]:
+    try:
+        return await work
+    except (ItemProblem, bw_fill.FillError, ApprovalError) as exc:
+        return _error(f"error: {exc}")
     except TimeoutError:
         return _error(FILL_TIMED_OUT)
     except VaultUnavailable:
@@ -121,21 +230,27 @@ async def _fill(item: str, session: str, vault: Vault, fill: Fill) -> dict[str, 
     except Exception as exc:  # its text could hold anything: log only its type
         logger.warning("fill failed: %s", type(exc).__name__)
         return _error(FILL_FAILED)
-    return {"ok": True, "status": status}
 
 
 async def _answer(
-    reader: asyncio.StreamReader, vault: Vault, fill: Fill | None, limit: FillLimit
+    reader: asyncio.StreamReader,
+    vault: Vault,
+    fill: Fill | None,
+    limit: FillLimit,
+    site: Site | None,
+    approvals: Approvals | None,
 ) -> dict[str, Any]:
     try:
         request = await read_request(reader)
         if request["op"] == "vault_list":
             return {"ok": True, "items": await vault.list_items()}
-        if fill is None:
+        if fill is None or site is None or approvals is None:
             return _error(NO_FILL)
+        if request["op"] == "vault_status":  # its fill was counted when asked for
+            return await _guarded(_status(request, vault, fill, site, approvals))
         if not limit.take():  # before the vault is touched
             return _error(RATE_LIMITED.format(n=limit.per_hour))
-        return await _fill(request["item"], request["session"], vault, fill)
+        return await _guarded(_fill_login(request, vault, fill, site, approvals))
     except BadRequest as exc:
         return _error(BAD_REQUEST.format(reason=exc))
     except VaultUnavailable as exc:
@@ -149,6 +264,8 @@ async def serve(
     vault: Vault,
     fill: Fill | None = None,
     limit: FillLimit | None = None,
+    site: Site | None = None,
+    approvals: Approvals | None = None,
 ) -> asyncio.Server:
     limit = limit or FillLimit(FILLS_PER_HOUR)
 
@@ -161,7 +278,7 @@ async def serve(
                 logger.warning("refused a connection from uid %d", uid)
                 reply = _error(REFUSED)
             else:
-                reply = await _answer(reader, vault, fill, limit)
+                reply = await _answer(reader, vault, fill, limit, site, approvals)
             writer.write(encode(reply))
             await writer.drain()
         except ConnectionError:
@@ -192,14 +309,33 @@ async def _run(
     every: float,
     fill: Fill | None,
     limit: FillLimit,
+    site: Site | None,
+    approvals: Approvals | None,
+    approval_port: int,
 ) -> None:
-    server = await serve(socket_path, allowed_uid, vault, fill, limit)
+    server = await serve(socket_path, allowed_uid, vault, fill, limit, site, approvals)
     async with server:
+        serving = [asyncio.create_task(server.serve_forever())]
+        if approvals is not None:
+            page = uvicorn.Server(
+                uvicorn.Config(
+                    bw_approval_page.build_app(approvals),
+                    host="127.0.0.1",
+                    port=approval_port,
+                    access_log=False,  # its paths hold enrolment tokens
+                    log_config=None,
+                    lifespan="off",
+                )
+            )
+            serving.append(asyncio.create_task(page.serve()))
         syncing = asyncio.create_task(sync_forever(vault, every))
         try:
-            await server.serve_forever()
+            done, _ = await asyncio.wait(serving, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                task.result()
         finally:
-            syncing.cancel()
+            for task in [syncing, *serving]:
+                task.cancel()
 
 
 def main(argv: list[str]) -> int:
@@ -215,7 +351,16 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--tab-socket", type=Path, default=None)  # enables fills
     parser.add_argument("--cdp-port", type=int, default=9322)
     parser.add_argument("--fills-per-hour", type=int, default=FILLS_PER_HOUR)
+    parser.add_argument("--approvals", type=Path, default=None)  # a 0700 directory
+    parser.add_argument("--approval-url", default=None)  # as the phone reaches it
+    parser.add_argument("--approval-port", type=int, default=APPROVAL_PORT)
     args = parser.parse_args(argv)
+    if args.tab_socket and not (args.approvals and args.approval_url):
+        parser.error("--tab-socket needs --approvals and --approval-url")
+    if args.approval_url:
+        url = urlsplit(args.approval_url)
+        if url.hostname != "localhost" and not (url.scheme == "https" and url.hostname):
+            parser.error("--approval-url must be an https:// URL")
     logging.basicConfig(stream=sys.stderr, level=logging.INFO)
 
     vault = BwVault(
@@ -229,10 +374,24 @@ def main(argv: list[str]) -> int:
     stale = Path(args.socket)
     if stale.is_socket():
         stale.unlink()
-    fill = tab_filler(args.tab_socket, args.cdp_port) if args.tab_socket else None
+    fill = site = approvals = None
+    if args.tab_socket:
+        fill = tab_filler(args.tab_socket, args.cdp_port)
+        site = tab_site(args.tab_socket, args.cdp_port)
+        approvals = Approvals(args.approvals, args.approval_url)
     limit = FillLimit(args.fills_per_hour)
     asyncio.run(
-        _run(args.socket, args.allowed_uid, vault, args.sync_seconds, fill, limit)
+        _run(
+            args.socket,
+            args.allowed_uid,
+            vault,
+            args.sync_seconds,
+            fill,
+            limit,
+            site,
+            approvals,
+            args.approval_port,
+        )
     )
     return 0
 

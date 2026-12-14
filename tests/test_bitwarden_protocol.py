@@ -29,9 +29,16 @@ def test_a_fill_request_parses() -> None:
     assert _read(data) == {"op": "vault_fill_login", "item": "X", "session": "s"}
 
 
+def test_a_status_request_parses() -> None:
+    data = b'{"op":"vault_status","id":"r","session":"s"}\n'
+    assert _read(data) == {"op": "vault_status", "id": "r", "session": "s"}
+
+
 @pytest.mark.parametrize(
     "data",
     [
+        b'{"op":"vault_status","id":"r"}\n',
+        b'{"op":"vault_status","id":"r","session":"s","item":"X"}\n',
         b'{"op":"vault_fill_login","item":"X"}\n',
         b'{"op":"vault_fill_login","item":"","session":"s"}\n',
         b'{"op":"vault_fill_login","item":5,"session":"s"}\n',

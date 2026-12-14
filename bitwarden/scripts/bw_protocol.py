@@ -16,6 +16,7 @@ READ_TIMEOUT_SECONDS = 5
 OPS: dict[str, frozenset[str]] = {  # op -> exactly the keys its request has
     "vault_list": frozenset({"op"}),
     "vault_fill_login": frozenset({"op", "item", "session"}),
+    "vault_status": frozenset({"op", "id", "session"}),
 }
 
 
