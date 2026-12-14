@@ -4,19 +4,27 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import bitwarden_site
 import bw_fill
 import bw_match
+import bw_passkey
 import bw_vault
 import cdp_client
+import passkey_spike
 import pytest
+from cryptography.hazmat.primitives.asymmetric import ec
 
 pytestmark = pytest.mark.timeout(120)
 
 PASSWORD = "pw-SECRET-fill"
+KEY = ec.generate_private_key(ec.SECP256R1())
+ADD, REMOVE = (
+    "WebAuthn.addVirtualAuthenticator",
+    "WebAuthn.removeVirtualAuthenticator",
+)
 
 
 def test_frames_flattens_the_tree_with_the_top_frame_first() -> None:
@@ -307,3 +315,182 @@ def test_the_tabs_url_is_read(chrome_port: int, site: bitwarden_site.Site) -> No
             await cdp_client.close_tab(chrome_port, target)
 
     assert asyncio.run(go()) == url
+
+
+def _passkey_login(item: str, rp_id: str = "localhost") -> bw_vault.Login:
+    fido2 = passkey_spike.bw_fido2_credential(KEY, rp_id, b"alice", "alice")
+    passkey = bw_passkey.site_passkey(fido2)
+    return dataclasses.replace(_login(item), password="", passkey=passkey)
+
+
+class PasskeyPage:
+    """A page with (or without) a passkey button that never asks for the key."""
+
+    def __init__(
+        self, url: str, button: bool = True, navigates_before_click: bool = False
+    ) -> None:
+        self.url, self.button = url, button
+        self.navigates = navigates_before_click
+        self.loader = 1
+        self.sent: list[str] = []
+        self.actions: list[str] = []
+
+    async def send(self, method: str, params: dict[str, Any] | None = None) -> Any:
+        self.sent.append(method)
+        if method == "Page.getFrameTree":
+            frame = {"id": "f", "loaderId": str(self.loader), "url": self.url}
+            return {"frameTree": {"frame": frame}}
+        if method == "Page.createIsolatedWorld":
+            return {"executionContextId": 1}
+        if method == "Runtime.evaluate":
+            action = (params or {})["expression"].rpartition("(")[2].strip('")')
+            self.actions.append(action)
+            seen = dict.fromkeys(["password", "username", "code", "push"], False)
+            seen |= {"ready": True, "passkey": self.button}
+            return {"result": {"value": seen if action == "detect" else True}}
+        if method == ADD:
+            return {"authenticatorId": "a1"}
+        if method == "WebAuthn.addCredential" and self.navigates:
+            self.loader += 1
+        if method == "WebAuthn.getCredentials":
+            return {"credentials": [{"signCount": 0}]}
+        return {}
+
+
+def _refused_passkey(page: PasskeyPage, login: bw_vault.Login, message: str) -> None:
+    with pytest.raises(bw_fill.FillError, match=message):
+        asyncio.run(bw_fill.passkey_login(page, login, settle=0.5))
+
+
+@pytest.mark.parametrize(
+    "page,rp_id,message",
+    [
+        (PasskeyPage("https://example.com/"), "other.example", "passkey is for"),
+        (
+            PasskeyPage("https://example.com/", button=False),
+            "example.com",
+            "no passkey sign-in",
+        ),
+    ],
+    ids=["another-rp", "no-button"],
+)
+def test_no_authenticator_is_added_for_the_wrong_page(
+    page: PasskeyPage, rp_id: str, message: str
+) -> None:
+    _refused_passkey(page, _passkey_login("https://example.com", rp_id), message)
+    assert ADD not in page.sent
+
+
+@pytest.mark.parametrize(
+    "navigates,message,clicks",
+    [(False, "did not ask for the passkey", 1), (True, "the page changed", 0)],
+    ids=["never-signs", "changes-before-the-click"],
+)
+def test_the_authenticator_is_removed_when_the_sign_in_fails(
+    navigates: bool, message: str, clicks: int
+) -> None:
+    page = PasskeyPage("https://example.com/", navigates_before_click=navigates)
+    login = _passkey_login("https://example.com", "example.com")
+    _refused_passkey(page, login, message)
+    assert page.sent.index(ADD) < page.sent.index(REMOVE)
+    assert page.actions.count("passkey") == clicks
+
+
+class SigningPage(PasskeyPage):
+    """Leaves for the next page as soon as the passkey has signed."""
+
+    signed = False
+
+    async def send(self, method: str, params: dict[str, Any] | None = None) -> Any:
+        reply = await super().send(method, params)
+        if self.actions[-1:] == ["passkey"] and not self.signed:
+            self.signed, self.button = True, False
+            self.loader += 1
+        if method == "WebAuthn.getCredentials":
+            return {"credentials": [{"signCount": int(self.signed)}]}
+        return reply
+
+
+def test_a_page_that_leaves_because_it_signed_in_is_not_a_failure() -> None:
+    page = SigningPage("https://example.com/")
+    login = _passkey_login("https://example.com", "example.com")
+    assert asyncio.run(bw_fill.passkey_login(page, login)) == "logged_in"
+    assert REMOVE in page.sent
+
+
+class Recorder:
+    """A CDP connection that keeps what was asked and answered."""
+
+    def __init__(self, conn: cdp_client.CdpConnection) -> None:
+        self.conn = conn
+        self.log: list[tuple[str, Any, Any]] = []
+
+    async def send(self, method: str, params: dict[str, Any] | None = None) -> Any:
+        result = await self.conn.send(method, params)
+        self.log.append((method, params, result))
+        return result
+
+    def methods(self) -> list[str]:
+        return [method for method, _, _ in self.log]
+
+
+def _with_tab(port: int, url: str, scenario: Callable[[Recorder], Any]) -> None:
+    async def go() -> None:
+        target = await cdp_client.create_tab(port, url)
+        try:
+            conn = await cdp_client.CdpConnection.open(
+                await cdp_client.page_ws_url(port, target)
+            )
+            try:
+                await scenario(Recorder(conn))
+            finally:
+                await conn.close()
+        finally:
+            await cdp_client.close_tab(port, target)
+
+    asyncio.run(go())
+
+
+@pytest.fixture
+def passkey_site() -> Iterator[bitwarden_site.Site]:
+    site = bitwarden_site.Site(PASSWORD, passkey=KEY.public_key())
+    yield site
+    site.close()
+
+
+def test_a_passkey_login_signs_in_and_leaves_no_authenticator(
+    chrome_port: int, passkey_site: bitwarden_site.Site
+) -> None:
+    async def scenario(page: Recorder) -> None:
+        login = _passkey_login("http://localhost/")
+        assert await bw_fill.passkey_login(page, login) == "logged_in"
+        assert passkey_site.passkey_logins == 1
+        [handle] = [result for method, _, result in page.log if method == ADD]
+        with pytest.raises(
+            cdp_client.CdpError, match="Could not find a Virtual Authenticator"
+        ):
+            await page.send("WebAuthn.getCredentials", handle)
+
+    url = f"http://localhost:{passkey_site.port}/passkey"
+    _with_tab(chrome_port, url, scenario)
+
+
+@pytest.mark.parametrize(
+    "item,message",
+    [
+        ("http://localhost/", "not one of the item's sites"),
+        ("http://127.0.0.1/", "passkey is for"),
+    ],
+    ids=["another-site", "another-rp"],
+)
+def test_a_passkey_login_on_the_wrong_page_is_refused(
+    chrome_port: int, passkey_site: bitwarden_site.Site, item: str, message: str
+) -> None:
+    async def scenario(page: Recorder) -> None:
+        with pytest.raises(bw_fill.FillError, match=message):
+            await bw_fill.passkey_login(page, _passkey_login(item))
+        assert ADD not in page.methods()
+
+    url = f"http://127.0.0.1:{passkey_site.port}/passkey"
+    _with_tab(chrome_port, url, scenario)
+    assert passkey_site.passkey_logins == 0

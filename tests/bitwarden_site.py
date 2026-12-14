@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
+import secrets
 import shutil
 import socket
 import subprocess
@@ -17,7 +19,9 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import chrome_launch
+import passkey_spike
 import pytest
+from cryptography.hazmat.primitives.asymmetric import ec
 
 USERNAME = "alice"
 
@@ -40,11 +44,41 @@ def _username_form(action: str) -> str:
     )
 
 
+def _passkey_page(challenge: str) -> str:
+    """A button that signs ``challenge`` with a passkey and posts the assertion."""
+    return (
+        """<button type="button" id="pk">Sign in with a passkey</button>
+<script>
+const dec = s => Uint8Array.from(
+  atob(s.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+const enc = b => btoa(String.fromCharCode(...new Uint8Array(b)))
+  .replace(/\\+/g, "-").replace(/\\//g, "_").replace(/=+$/, "");
+const challenge = "CHALLENGE";
+document.getElementById("pk").onclick = async () => {
+  const cred = await navigator.credentials.get({publicKey: {
+    challenge: dec(challenge), rpId: "localhost",
+    userVerification: "preferred"}});
+  const r = cred.response;
+  const reply = await fetch("/passkey/verify", {method: "POST",
+    body: JSON.stringify({challenge, authenticatorData: enc(r.authenticatorData),
+      clientDataJSON: enc(r.clientDataJSON), signature: enc(r.signature)})});
+  if (reply.ok) location.href = "/home";
+};
+</script>
+"""
+    ).replace("CHALLENGE", challenge)
+
+
 class Site:
     """Serves the pages on ``127.0.0.1`` and records every form posted."""
 
-    def __init__(self, password: str) -> None:
+    def __init__(
+        self, password: str, passkey: ec.EllipticCurvePublicKey | None = None
+    ) -> None:
         self.password = password
+        self.passkey = passkey
+        self.challenges: set[str] = set()  # handed out and not yet answered
+        self.passkey_logins = 0
         self.posts: list[tuple[str, str, dict[str, str]]] = []  # path, Host, form
         site = self
 
@@ -71,15 +105,50 @@ class Site:
                 if path == "/slow":  # still loading when the fill starts
                     time.sleep(1.5)
                     path = "/login"
+                if path == "/passkey":
+                    challenge = passkey_spike.b64url_encode(secrets.token_bytes(32))
+                    site.challenges.add(challenge)
+                    self._page(_passkey_page(challenge))
+                    return
                 page = site.pages().get(path)
                 if page is None:
                     self.send_error(404)
                 else:
                     self._page(page)
 
+            def _verify_passkey(self, raw: bytes) -> None:
+                reply = json.loads(raw)
+                challenge = reply["challenge"]
+                status = 403
+                if challenge in site.challenges and site.passkey is not None:
+                    decode = passkey_spike.b64url_decode
+                    try:
+                        passkey_spike.verify_assertion(
+                            site.passkey,
+                            decode(reply["authenticatorData"]),
+                            decode(reply["clientDataJSON"]),
+                            decode(reply["signature"]),
+                            challenge=decode(challenge),
+                            origin=f"http://localhost:{site.port}",
+                            rp_id="localhost",
+                        )
+                    except AssertionError:
+                        pass
+                    else:
+                        site.passkey_logins += 1
+                        status = 204
+                site.challenges.discard(challenge)
+                self.send_response(status)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
             def do_POST(self) -> None:
                 length = int(self.headers.get("Content-Length", "0"))
-                body = parse_qs(self.rfile.read(length).decode())
+                raw = self.rfile.read(length)
+                if self.path == "/passkey/verify":
+                    self._verify_passkey(raw)
+                    return
+                body = parse_qs(raw.decode())
                 form = {name: values[0] for name, values in body.items()}
                 site.posts.append((self.path, self.headers.get("Host", ""), form))
                 if self.path == "/two-step/user":
