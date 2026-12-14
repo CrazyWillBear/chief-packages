@@ -28,5 +28,7 @@ CHIEF_CORE_REQUIRED=1 uv run pytest
 ## Bitwarden end-to-end
 
 `test_bitwarden_e2e.py` runs the broker against a throwaway Vaultwarden
-container, so it needs Docker and `bw` on PATH (`npm i -g @bitwarden/cli`).
-Without them it skips; **`BITWARDEN_E2E_REQUIRED=1`** makes that a failure.
+container and fills a login into a headless Chrome tab, so it needs Docker, `bw`
+on PATH (`npm i -g @bitwarden/cli`) and Google Chrome. Without them it skips;
+**`BITWARDEN_E2E_REQUIRED=1`** makes that a failure. `test_bitwarden_fill.py`
+(Chrome only, no vault) follows the same rule.

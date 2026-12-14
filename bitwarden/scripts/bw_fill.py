@@ -1,0 +1,332 @@
+"""Fill a login into a browser tab over CDP, and say how it went.
+
+The top page and the frame holding the field must both match the item, checked
+again before every field. Secrets go in with ``Input.insertText``: never into a
+script's source, a log line, an exception or a reply.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, Literal, Protocol
+
+import cdp_client
+import cdp_input
+from bw_match import item_allows, origin
+from bw_vault import Login
+
+SETTLE_SECONDS = 10.0
+POLL_SECONDS = 0.25
+CLEAR_SECONDS = 5.0  # for the clean-up: an open dialog leaves CDP unanswered
+WORLD = "bitwarden-fill"
+CHANGED = "the page changed during the fill; nothing more was filled"
+
+# Runs in an isolated world: the page's own scripts cannot redefine what it
+# calls. ``action`` is only ever one of this module's literals.
+PAGE_JS = r"""(action) => {
+  const visible = (el) => el.getClientRects().length > 0 && !el.disabled &&
+    !el.readOnly && getComputedStyle(el).visibility !== "hidden";
+  const inputs = () => Array.from(document.querySelectorAll("input")).filter(visible);
+  const hint = (el) => (el.getAttribute("autocomplete") || "").toLowerCase();
+  const CODE =
+    /(^|[^a-z])(otp|totp|2fa|mfa|code|passcode|verification)([^a-z]|$)/i;
+  const isCode = (el) => hint(el).includes("one-time-code") ||
+    [el.name, el.id, el.placeholder, el.getAttribute("aria-label")]
+      .some((v) => v && CODE.test(v));
+  const password = () => inputs().find(
+    (el) => el.type === "password" && !hint(el).includes("new-password"));
+  const username = () => {
+    const texts = inputs().filter(
+      (el) => ["text", "email", "tel"].includes(el.type) && !isCode(el));
+    const pw = password();
+    return texts.find((el) => /username|email/.test(hint(el))) ||
+      texts.find((el) => /user|email|login|account|ident/i.test(
+        `${el.getAttribute("name")} ${el.id}`)) ||
+      (pw && texts.filter((el) => el.compareDocumentPosition(pw) &
+        Node.DOCUMENT_POSITION_FOLLOWING).pop());
+  };
+  const code = () => inputs().find(isCode);
+
+  const [verb, kind] = action.split(":");
+  const field = () => (kind === "username" ? username() : password());
+  if (verb === "detect") {
+    const found = { password: !!password(), username: !!username(), code: !!code() };
+    const asks = new RegExp("check your (phone|device)|approve (the |this )?" +
+      "(sign[- ]?in|login|request)|push notification|sent a notification|" +
+      "tap (yes|approve)", "i");
+    found.push = !found.password && !found.username && !found.code &&
+      asks.test(document.body ? document.body.innerText : "");
+    found.ready = document.readyState === "complete";
+    return found;
+  }
+  if (verb === "focus") {
+    const el = field();
+    if (!el) return false;
+    el.focus();
+    el.select();
+    return document.activeElement === el;
+  }
+  if (verb === "length") {
+    const el = field();
+    return el ? el.value.length : -1;
+  }
+  if (verb === "submit") {
+    const el = password() || username();
+    const form = el && el.form;
+    if (form) {
+      const submitter = Array.from(form.querySelectorAll(
+        "button[type=submit], input[type=submit], button:not([type])"))
+        .find(visible);
+      form.requestSubmit(submitter);
+      return "form";
+    }
+    const button = Array.from(document.querySelectorAll(
+      "button, input[type=button], input[type=submit], [role=button]"))
+      .filter(visible)
+      .find((b) => /log ?in|sign ?in|next|continue|submit/i.test(
+        b.innerText || b.value || b.getAttribute("aria-label") || ""));
+    if (!button) return "none";
+    button.click();
+    return "button";
+  }
+  if (verb === "clear") {
+    // And the focused field: that is where typed text went, whatever it is.
+    const typed = Array.from(document.querySelectorAll("input[type=password]"));
+    const active = document.activeElement;
+    if (active instanceof HTMLInputElement && !typed.includes(active)) {
+      typed.push(active);
+    }
+    for (const el of typed) el.value = "";
+    return typed.length;
+  }
+}"""
+
+
+class FillError(Exception):
+    """Why a fill did not happen; safe to show chief."""
+
+
+class Page(Protocol):
+    async def send(self, method: str, params: dict[str, Any] | None = None) -> Any: ...
+
+
+@dataclass
+class Frame:
+    id: str
+    loader_id: str
+    url: str
+
+
+@dataclass
+class Scan:
+    frame: Frame  # the first matching frame with a field to fill, else the top
+    ctx: int
+    seen: dict[str, bool]  # what ``detect`` found there
+    ready: bool  # whether the top page has finished loading
+
+
+def frames(tree: dict[str, Any]) -> list[Frame]:
+    """A ``Page.getFrameTree`` node, flattened, the top frame first."""
+    frame = tree["frame"]
+    out = [
+        Frame(
+            frame["id"],
+            frame["loaderId"],
+            frame["url"] + frame.get("urlFragment", ""),
+        )
+    ]
+    for child in tree.get("childFrames", []):
+        out += frames(child)
+    return out
+
+
+async def _frames(page: Page) -> list[Frame]:
+    return frames((await page.send("Page.getFrameTree"))["frameTree"])
+
+
+async def _eval(page: Page, ctx: int, action: str) -> Any:
+    result = await page.send(
+        "Runtime.evaluate",
+        {
+            "expression": f"({PAGE_JS})({json.dumps(action)})",
+            "contextId": ctx,
+            "returnByValue": True,
+        },
+    )
+    if "exceptionDetails" in result:
+        raise cdp_client.CdpError("the page script failed")
+    return result["result"].get("value")
+
+
+async def _world(page: Page, frame: Frame) -> int | None:
+    """An isolated world in ``frame``; None for a frame in another process."""
+    try:
+        made = await page.send(
+            "Page.createIsolatedWorld", {"frameId": frame.id, "worldName": WORLD}
+        )
+    except cdp_client.CdpError:
+        return None
+    return int(made["executionContextId"])
+
+
+async def _scan(page: Page, login: Login) -> Scan:
+    found = await _frames(page)
+    top = found[0]
+    if not top.url:  # a new tab, before its first page has arrived
+        raise cdp_client.CdpError("the page is not ready")
+    if not item_allows(login.uris, top.url):
+        raise FillError(
+            f"this tab is on {origin(top.url)}, which is not one of the item's sites"
+        )
+    first: Scan | None = None
+    for frame in found:
+        if not item_allows(login.uris, frame.url):
+            continue
+        ctx = await _world(page, frame)
+        if ctx is None:
+            continue
+        seen = await _eval(page, ctx, "detect")
+        if frame is top:
+            first = Scan(frame, ctx, seen, seen["ready"])
+        if first is not None and (seen["password"] or seen["username"]):
+            return Scan(frame, ctx, seen, first.ready)
+    if first is None:
+        raise cdp_client.CdpError("the page is not ready")
+    return first
+
+
+async def _poll(
+    page: Page, login: Login, done: Callable[[Scan], bool], settle: float
+) -> Scan | None:
+    """Scan until ``done`` or ``settle`` runs out; the last scan, if it worked."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + settle
+    while True:
+        scan = None
+        with contextlib.suppress(cdp_client.CdpError):  # mid-navigation
+            scan = await _scan(page, login)
+        if (scan is not None and done(scan)) or loop.time() >= deadline:
+            return scan
+        await asyncio.sleep(POLL_SECONDS)
+
+
+async def _recheck(page: Page, scan: Scan, login: Login) -> None:
+    found = await _frames(page)
+    now = next((f for f in found if f.id == scan.frame.id), None)
+    if (
+        now is None
+        or now.loader_id != scan.frame.loader_id
+        or not item_allows(login.uris, found[0].url)
+        or not item_allows(login.uris, now.url)
+    ):
+        raise FillError(CHANGED)
+
+
+def _js_length(value: str) -> int:
+    return len(value.encode("utf-16-le")) // 2
+
+
+async def _fill_field(
+    page: Page, scan: Scan, login: Login, kind: Literal["username", "password"]
+) -> None:
+    value = login.password if kind == "password" else login.username or ""
+    await _recheck(page, scan, login)
+    if not await _eval(page, scan.ctx, f"focus:{kind}"):
+        raise FillError(f"the {kind} field could not be focused")
+    await page.send("Input.insertText", {"text": value})
+    if await _eval(page, scan.ctx, f"length:{kind}") != _js_length(value):
+        raise FillError(f"the {kind} field did not take the value")
+
+
+async def _submit(page: Page, scan: Scan) -> None:
+    if await _eval(page, scan.ctx, "submit") == "none":
+        for method, params in cdp_input.input_commands({"t": "key", "key": "Enter"}):
+            await page.send(method, params)
+
+
+async def _everywhere(page: Page, action: str) -> list[Any]:
+    """``action`` in every frame we can reach, whatever its site."""
+    results = []
+    for frame in await _frames(page):
+        ctx = await _world(page, frame)
+        if ctx is not None:
+            results.append(await _eval(page, ctx, action))
+    return results
+
+
+async def _outcome(page: Page, settle: float) -> str:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + settle
+    await asyncio.sleep(0.5)  # let the submit start to navigate
+    quiet = 0
+    seen: list[Any] = []
+    while True:
+        try:
+            seen = await _everywhere(page, "detect")
+        except cdp_client.CdpError:  # mid-navigation
+            seen = []
+        if any(s["code"] for s in seen):
+            return "needs_code"
+        if any(s["push"] for s in seen):
+            return "push_prompt"
+        settled = bool(seen) and seen[0]["ready"]
+        quiet = quiet + 1 if settled and not any(s["password"] for s in seen) else 0
+        if quiet >= 2:
+            return "logged_in"
+        if loop.time() >= deadline:
+            break
+        await asyncio.sleep(POLL_SECONDS)
+    if not seen:
+        raise FillError("the page did not settle after submitting")
+    if any(s["password"] for s in seen):
+        raise FillError("the site still shows the login form after submitting")
+    return "logged_in"
+
+
+async def fill_login(page: Page, login: Login, settle: float = SETTLE_SECONDS) -> str:
+    """Fill and submit; ``logged_in``, ``needs_code`` or ``push_prompt``."""
+    await page.send("Emulation.setFocusEmulationEnabled", {"enabled": True})
+    scan = await _poll(page, login, lambda s: s.ready, settle)
+    if scan is None:
+        raise FillError("the page did not settle")
+    typed = False
+    try:
+        if not scan.seen["password"]:
+            if not scan.seen["username"]:
+                where = origin(scan.frame.url)
+                raise FillError(f"no login form found on {where}")
+            if login.username is None:
+                raise FillError(
+                    "the page asks for a username first, but the item has none"
+                )
+            await _fill_field(page, scan, login, "username")
+            await _submit(page, scan)
+            # Every poll re-checks the site, so a redirect elsewhere is refused.
+            scan = await _poll(page, login, lambda s: s.seen["password"], settle)
+            if scan is None or not scan.seen["password"]:
+                raise FillError("no password field appeared after the username")
+        elif scan.seen["username"] and login.username is not None:
+            await _fill_field(page, scan, login, "username")
+        typed = True
+        await _fill_field(page, scan, login, "password")
+        await _submit(page, scan)
+        return await _outcome(page, settle)
+    except BaseException:  # a cancelled (timed out) fill must clear up too
+        if typed:
+            with contextlib.suppress(Exception):
+                async with asyncio.timeout(CLEAR_SECONDS):
+                    await _everywhere(page, "clear")
+        raise
+
+
+async def fill_in_tab(cdp_port: int, target_id: str, login: Login) -> str:
+    url = await cdp_client.page_ws_url(cdp_port, target_id)
+    conn = await cdp_client.CdpConnection.open(url)
+    try:
+        return await fill_login(conn, login)
+    finally:
+        await conn.close()

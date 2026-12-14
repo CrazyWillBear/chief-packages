@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import bw_match
 import bw_vault
 import pytest
 
@@ -50,6 +51,7 @@ class FakeBw:
     def __init__(self, status: str = "unauthenticated") -> None:
         self.status = status
         self.fail: set[str] = set()
+        self.items = [LOGIN_ITEM, CARD_ITEM]
         self.calls: list[tuple[list[str], dict[str, str]]] = []
 
     async def __call__(self, args: list[str], env: dict[str, str]) -> str:
@@ -65,7 +67,7 @@ class FakeBw:
             self.status = "unlocked"
             return SESSION + "\n"
         if command == "list":
-            return json.dumps([LOGIN_ITEM, CARD_ITEM])
+            return json.dumps(self.items)
         return ""
 
     def commands(self) -> list[str]:
@@ -156,6 +158,68 @@ def test_a_locked_vault_is_unlocked_again(tmp_path: Path) -> None:
         assert bw.commands() == ["status", "unlock", "list"]
 
     asyncio.run(go())
+
+
+def test_login_returns_the_named_login_and_hides_its_password(
+    tmp_path: Path,
+) -> None:
+    bw = FakeBw()
+    login = asyncio.run(_vault(bw, Clock(), tmp_path).login("Example"))
+    assert (login.name, login.username) == ("Example", "alice")
+    assert login.password == "pw-SECRET"
+    assert login.uris == (bw_match.ItemUri("https://example.com"),)
+    assert "pw-SECRET" not in repr(login)
+    assert bw.commands() == ["status", "config", "login", "unlock", "sync", "list"]
+    for args, _ in bw.calls:
+        assert not any("SECRET" in arg for arg in args)
+
+
+@pytest.mark.parametrize("name", ["Nope", "Card", "example"])
+def test_a_missing_login_is_synced_for_once_then_refused(
+    tmp_path: Path, name: str
+) -> None:
+    bw = FakeBw()
+    with pytest.raises(bw_vault.ItemProblem, match="no login named"):
+        asyncio.run(_vault(bw, Clock(), tmp_path).login(name))
+    assert bw.commands()[-4:] == ["sync", "list", "sync", "list"]
+
+
+def test_a_login_added_since_the_last_sync_is_found(tmp_path: Path) -> None:
+    bw = FakeBw()
+    vault = _vault(bw, Clock(), tmp_path)
+
+    async def go() -> str:
+        await vault.list_items()
+        bw.items = [{**LOGIN_ITEM, "name": "New"}]
+        login = await vault.login("New")
+        return str(login.name)
+
+    assert asyncio.run(go()) == "New"
+
+
+def test_two_logins_with_one_name_are_refused(tmp_path: Path) -> None:
+    bw = FakeBw()
+    bw.items = [LOGIN_ITEM, LOGIN_ITEM]
+    with pytest.raises(bw_vault.ItemProblem, match="several logins"):
+        asyncio.run(_vault(bw, Clock(), tmp_path).login("Example"))
+
+
+def test_a_login_keeps_its_match_types() -> None:
+    uris = [{"uri": "https://a.test", "match": 2}, {"uri": "b.test", "match": None}]
+    item = {**LOGIN_ITEM, "login": {"password": "p", "uris": uris}}
+    login = bw_vault.login_from_item(item)
+    assert login.username is None
+    assert [(u.uri, u.match) for u in login.uris] == [
+        ("https://a.test", 2),
+        ("b.test", None),
+    ]
+
+
+@pytest.mark.parametrize("password", [None, ""])
+def test_a_login_without_a_password_is_refused(password: str | None) -> None:
+    item = {**LOGIN_ITEM, "login": {"username": "a", "password": password}}
+    with pytest.raises(bw_vault.ItemProblem, match="has no password"):
+        bw_vault.login_from_item(item)
 
 
 def test_unreadable_bw_output_is_unavailable(tmp_path: Path) -> None:
