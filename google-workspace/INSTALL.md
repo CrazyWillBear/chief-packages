@@ -45,44 +45,52 @@ answers, so the flow is predictable and nothing is assumed silently:
    dropped), a screener error fails safe to clean. It loads automatically once
    the package is recorded in `data/installed.yaml` (step 7). See the skill's
    "Screening inbound mail before the model reads it" section.
-3. Owner consent + OAuth (consent by paste). First place the OAuth **client**:
-   download a **Desktop app** OAuth client JSON from Google Cloud Console and save
-   it as the `google_workspace_credentials` secret
-   (`secrets/google_workspace_credentials`) — a **web** client is rejected, it
-   needs the loopback redirect a Desktop client uses. This file holds the
-   `client_id` + `client_secret`, and `secrets/` is often `0755`, so **tighten it**
-   right after saving:
-   ```
-   chmod 600 secrets/google_workspace_credentials
-   ```
-   (`oauth_consent.py` also warns and re-tightens to `0600` on load if it finds
-   the file group/other-readable.) Then authorize each account by paste — chief's
-   host runs no callback listener, so consent comes back as a pasted redirect
-   string, not a caught redirect:
-   ```
-   OC=skills/google-workspace/scripts/oauth_consent.py
-   uv run python $OC url me@company.com          # consent URL to hand the owner
-   uv run python $OC exchange me@company.com "<pasted redirect string>"
-   ```
-   The owner opens the URL on any device, consents, and pastes back the whole
-   `http://localhost/?code=…` their browser lands on; `exchange` parses the code
-   (a malformed paste is rejected), verifies the pasted `state` against the
-   session `url` issued, exchanges it with the session's PKCE verifier, and — only
-   after the returned `id_token`'s email claim matches the address — writes the
-   credential **keyed by address** to `secrets/google_tokens/<address>.json` —
-   owner-only (0600) in a 0700 dir, in the Google authorized-user shape the
+3. Owner consent + OAuth (consent by paste), and the config.yaml wiring.
+   **Your shell cannot read `secrets/`** (OS sandbox), so the login is not a shell
+   script: the manifest's second server, `google-workspace-login`, is a stdio
+   server the daemon runs outside the sandbox. It reads the OAuth client, writes
+   the per-account token, and returns only status text. The servers that run come
+   from `config.yaml`'s `mcp_servers`, not from the manifest, so wire them first:
+   - **Inspect before touching anything.** From the repo root, run
+     `uv run python data/packages/google-workspace/scripts/config_entry.py show` and
+     **report to the owner where tokens actually live** (the line it prints). An
+     install that predates this step may already have a hand-edited
+     `google-workspace` entry whose `env` points at the real token directory.
+     Never replace that entry, never change its `env`, never move tokens.
+   - `uv run python data/packages/google-workspace/scripts/config_entry.py merge` then
+     adds only what is missing: on a fresh install, the `google-workspace` entry
+     (with `env`) and the `google-workspace-login` entry; on an existing install,
+     just the login entry, pointed at the token dir and client file the existing
+     entry already uses. It refuses (exit 1, writes nothing) if the existing entry
+     sets no token directory — tokens are then in upstream's default
+     `~/.google_workspace_mcp/credentials` and adding one would move them; stop
+     and ask the owner. `restart` afterwards.
+   - A fresh install's entries carry
+     `WORKSPACE_MCP_CREDENTIALS_DIR=<repo>/secrets/google_tokens` and
+     `GOOGLE_CLIENT_SECRET_PATH=<repo>/secrets/google_workspace_credentials`.
+   Then place the OAuth **client**: download a **Desktop app** OAuth client JSON
+   from Google Cloud Console and save it as the `google_workspace_credentials`
+   secret (`secrets/google_workspace_credentials`) — a **web** client is
+   rejected (it needs the loopback redirect a Desktop client uses). The
+   file keeps Google's `installed` shape, which upstream also reads. It holds the
+   `client_id` + `client_secret`, so the owner (not you — you cannot write
+   `secrets/`) should save it and `chmod 600` it; the login server also warns and
+   tightens a loose mode on load. Then authorize each account with the two login
+   tools, `mcp_google-workspace-login_google_login_start` (returns the consent URL
+   to hand the owner) and `…_google_login_complete` (takes the pasted
+   `http://localhost/?code=…` redirect). The owner opens the URL on any device,
+   consents, and pastes back the whole address their browser lands on; completing
+   parses the code (a malformed paste is rejected), verifies the pasted `state`
+   against the session the start call issued, exchanges it with the session's PKCE
+   verifier, and — only after the returned `id_token`'s email claim matches the
+   address — writes the credential **keyed by address** into the token directory
+   — owner-only (0600) in a 0700 dir, in the Google authorized-user shape the
    upstream server reads. A consent that authorized a **different** Google account
-   is refused (anti-fixation), never stored under the requested address. A second
-   account authorizes independently. Run `url` and `exchange` with the **same**
-   `--credentials-dir` (default `secrets/google_tokens`), since `url` persists the
-   session's state/PKCE there for `exchange` to check. **Coupling (#7):** the
-   pinned `workspace-mcp` server reads per-account credentials from its own
-   credentials directory; #7 points that directory at `secrets/google_tokens/`
-   (or run consent with `--credentials-dir` set to wherever the server reads) so
-   the server loads the same files consent writes. **Mock-debt (#8 → #10):** the
-   exchange was built/tested against a fixture token endpoint, and the `id_token`
-   email claim is decoded **without** JWKS signature verification; the live Google
-   exchange and full JWKS signature verification land in #10.
+   is refused (anti-fixation). A second account authorizes independently.
+   **Mock-debt (#8 → #10):** the exchange was built/tested against a fixture token
+   endpoint, and the `id_token` email claim is decoded **without** JWKS signature
+   verification; the live Google exchange and full JWKS signature verification
+   land in #10.
 4. Tool catalog + read/write split. The manifest command launches the server
    with `--tool-tier core --tools gmail drive calendar`, so it registers only
    the `core`-tier Gmail / Calendar / Drive tools — sixteen, each classified

@@ -89,6 +89,10 @@ from gw_aliases import _looks_like_email
 # make of chief's data (core takes none automatically, but an owner-made copy
 # — core's docs/CONFIG.md notes a ``backups/`` convention — would sweep them in).
 DEFAULT_CLIENT_SECRET = "secrets/google_workspace_credentials"
+# The login tools (login_server.py) as the model sees them. Error strings below
+# name these, not the CLI: the shell can no longer run this script.
+START_TOOL = "mcp_google-workspace-login_google_login_start"
+COMPLETE_TOOL = "mcp_google-workspace-login_google_login_complete"
 DEFAULT_CREDENTIALS_DIR = "secrets/google_tokens"
 
 # Core-tier Gmail / Calendar / Drive scopes — the grant the core-tier tools
@@ -518,12 +522,12 @@ def _require_fresh_pending(account: str, raw: object) -> None:
     if ts is None:
         raise ExpiredConsentError(
             f"pending consent for {account!r} has no readable issue time — "
-            f"re-run `url {account}` to start a fresh session"
+            f"call {START_TOOL} again to start a fresh session"
         )
     if datetime.now(UTC) - ts > _PENDING_STATE_TTL:
         raise ExpiredConsentError(
             f"pending consent for {account!r} expired (issued {issued}, older "
-            f"than {_PENDING_STATE_TTL}) — re-run `url {account}` and paste back "
+            f"than {_PENDING_STATE_TTL}) — call {START_TOOL} again and paste back "
             "that session's redirect"
         )
 
@@ -549,7 +553,7 @@ def consume_pending_state(
         raw = json.loads(path.read_text())
     except FileNotFoundError as exc:
         raise StateMismatchError(
-            f"no pending consent for {acct!r} — run `url {acct}` first, then paste "
+            f"no pending consent for {acct!r} — call {START_TOOL} first, then paste "
             "back the redirect from THAT browser session"
         ) from exc
     except (OSError, json.JSONDecodeError) as exc:
@@ -571,13 +575,13 @@ def consume_pending_state(
         raise StateMismatchError(
             "the redirect's state does not match the state issued for this "
             "account — refusing (possible forged or cross-session consent); "
-            f"re-run `url {acct}` and paste back that session's redirect"
+            f"call {START_TOOL} again and paste back that session's redirect"
         )
     verifier = raw.get("code_verifier")
     if not isinstance(verifier, str) or not verifier:
         raise StateMismatchError(
             f"pending consent for {acct!r} is missing its PKCE verifier — "
-            f"re-run `url {acct}`"
+            f"call {START_TOOL} again"
         )
     return verifier
 
