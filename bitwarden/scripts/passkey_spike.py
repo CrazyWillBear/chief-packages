@@ -382,7 +382,8 @@ async def run_spike(chrome: str, bw: list[str], iterations: int) -> dict[str, An
             _run(
                 ["docker", "run", "-d", "--rm", "--name", container,
                  "-p", f"127.0.0.1:{port}:80", "-e", "SIGNUPS_ALLOWED=true",
-                 "-e", f"DOMAIN={vault_url}", _VAULTWARDEN],
+                 "-e", f"DOMAIN={vault_url}",
+                 "-e", "I_REALLY_WANT_VOLATILE_STORAGE=true", _VAULTWARDEN],
                 "docker run",
             )  # fmt: skip
             report["vaultwarden_image_digest"] = _run(
