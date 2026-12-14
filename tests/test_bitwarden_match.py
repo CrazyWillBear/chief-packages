@@ -147,3 +147,33 @@ def test_origin_drops_path_query_and_userinfo() -> None:
     )
     assert bw_match.origin("http://[::1]/x") == "http://[::1]"
     assert bw_match.origin("about:blank") == "about:"
+
+
+@pytest.mark.parametrize(
+    "rp_id,url",
+    [
+        ("example.com", "https://example.com/x"),
+        ("example.com", "https://login.example.com/"),
+        ("localhost", "http://localhost:8000/"),
+        ("EXAMPLE.com", "https://example.com/"),
+    ],
+)
+def test_a_passkey_is_usable_on_its_rp_ids_pages(rp_id: str, url: str) -> None:
+    assert bw_match.passkey_allows(rp_id, url)
+
+
+@pytest.mark.parametrize(
+    "rp_id,url",
+    [
+        ("example.com", "http://example.com/"),
+        ("example.com", "https://evilexample.com/"),
+        ("example.com", "https://example.com.evil.test/"),
+        ("login.example.com", "https://example.com/"),
+        ("localhost", "http://127.0.0.1:8000/"),
+        ("127.0.0.1", "https://127.0.0.1/"),
+        ("example.com", "ftp://example.com/"),
+        ("example.com", f"https://{'еxample.com'.encode('idna').decode()}/"),
+    ],
+)
+def test_a_passkey_is_refused_elsewhere(rp_id: str, url: str) -> None:
+    assert not bw_match.passkey_allows(rp_id, url)
