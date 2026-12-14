@@ -50,7 +50,11 @@ NO_TERMINAL = (
     "this script reads chief's Bitwarden credentials from your terminal; run it "
     "yourself in a terminal"
 )
-_ADMIN_GROUPS = frozenset({"sudo", "wheel", "admin", "root"})
+# Membership of any of these is root, or one command away from it.
+_ADMIN_GROUPS = frozenset(
+    {"root", "sudo", "wheel", "admin", "disk", "docker", "lxd", "incus"}
+    | {"incus-admin", "libvirt"}
+)
 _LOGIN_TYPE = 1
 
 

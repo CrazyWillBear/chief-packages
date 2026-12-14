@@ -161,6 +161,12 @@ def test_launchd_plist_round_trips() -> None:
         (1000, {"chief", "wheel"}, ""),
         (1000, {"admin"}, ""),
         (1000, {"root"}, ""),
+        (1000, {"docker"}, ""),
+        (1000, {"lxd"}, ""),
+        (1000, {"incus"}, ""),
+        (1000, {"incus-admin"}, ""),
+        (1000, {"libvirt"}, ""),
+        (1000, {"disk"}, ""),
         (1000, set(), "User chief may run the following commands on box:\n"),
     ],
 )

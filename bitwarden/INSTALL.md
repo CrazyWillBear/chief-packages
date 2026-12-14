@@ -15,14 +15,16 @@ The owner approves each use with a passkey or, without HTTPS, a PIN.
   terminal. chief never sees them; only the broker's user can read them.
 - The six `mcp_bitwarden_*` tools go on `gate.approved`, so they raise no chat card: the
   approval is the one on the broker's page. `vault_list` needs none.
-- chief's OS user must have **no admin or sudo rights**, or it could read the broker's
-  files. On a single-user Mac that means your own account is not an admin, and you
-  install from a separate admin account.
+- chief's OS user must have **no admin or sudo rights**, nor a group as good as root
+  (`docker`, `disk` and the others below), or it could read the broker's files. On a
+  single-user Mac that means your own account is not an admin, and you install from a
+  separate admin account.
 
 ## Prerequisites (chief checks)
 
 - `playwright` is installed (`skills/playwright` exists).
-- `id -Gn` shows no `admin`, `sudo`, `wheel` or `root`, and `sudo -n true` fails.
+- `id -Gn` shows no `root`, `sudo`, `wheel`, `admin`, `disk`, `docker`, `lxd`, `incus`,
+  `incus-admin` or `libvirt` (each is as good as root), and `sudo -n true` fails.
 - macOS, or Debian-family Linux with systemd. `python3` is 3.12 or later (so Debian 13 or
   later, not 12) and, like `node` and `npm`, not writable by chief. On Debian the script
   installs `python3-venv`, `nodejs` and `npm` if missing; on macOS install them first.
