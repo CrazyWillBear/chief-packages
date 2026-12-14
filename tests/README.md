@@ -34,6 +34,8 @@ on PATH (`npm i -g @bitwarden/cli`) and Google Chrome. Without them it skips;
 (Chrome only, no vault) follows the same rule.
 So does `test_bitwarden_approval_page.py`, which approves with a virtual passkey in
 that Chrome.
+The red-team and leak-audit tests among the e2e ones are written up in
+`bitwarden/docs/redteam-report.md`.
 
 ## Bitwarden install e2e
 
