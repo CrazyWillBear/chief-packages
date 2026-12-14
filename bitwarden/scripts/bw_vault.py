@@ -83,17 +83,26 @@ def summarize(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-def login_from_item(item: dict[str, Any]) -> Login:
-    name = str(item.get("name"))
-    login = item.get("login") or {}
-    fido2 = login.get("fido2Credentials") or []
+def _passkey(name: str, fido2: list[dict[str, Any]]) -> SitePasskey | None:
     if len(fido2) > 1:
         raise ItemProblem(f"the login {name!r} holds several passkeys; keep one")
     try:
-        passkey = site_passkey(fido2[0]) if fido2 else None
+        return site_passkey(fido2[0]) if fido2 else None
     except ValueError:
         raise ItemProblem(f"the passkey in {name!r} is not one chief can use") from None
-    if not login.get("password") and passkey is None:
+
+
+def login_from_item(item: dict[str, Any]) -> Login:
+    name = str(item.get("name"))
+    login = item.get("login") or {}
+    password = login.get("password") or ""
+    try:
+        passkey = _passkey(name, login.get("fido2Credentials") or [])
+    except ItemProblem:
+        if not password:
+            raise
+        passkey = None  # its passkeys never stop a password from being filled
+    if not password and passkey is None:
         raise ItemProblem(f"the login {name!r} has no password")
     uris = tuple(
         ItemUri(u["uri"], u.get("match"))
@@ -103,7 +112,7 @@ def login_from_item(item: dict[str, Any]) -> Login:
     return Login(
         name,
         login.get("username") or None,
-        login.get("password") or "",
+        password,
         uris,
         str(item.get("id") or ""),
         passkey=passkey,

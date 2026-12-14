@@ -251,7 +251,7 @@ def test_a_login_keeps_its_password_and_passkey() -> None:
     assert login.passkey.rp_id == "localhost"
 
 
-def test_a_login_with_several_passkeys_is_refused() -> None:
+def test_several_passkeys_and_no_password_are_refused() -> None:
     with pytest.raises(bw_vault.ItemProblem, match="several passkeys"):
         bw_vault.login_from_item(_passkey_item(_fido2(), _fido2()))
 
@@ -259,8 +259,20 @@ def test_a_login_with_several_passkeys_is_refused() -> None:
 def test_an_unusable_passkey_is_refused_without_quoting_it() -> None:
     fido2 = {**_fido2(), "keyCurve": "P-384"}
     with pytest.raises(bw_vault.ItemProblem, match="passkey") as caught:
-        bw_vault.login_from_item(_passkey_item(fido2, password="pw-SECRET"))
+        bw_vault.login_from_item(_passkey_item(fido2))
     assert fido2["keyValue"] not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "fido2",
+    [[_fido2(), _fido2()], [{**_fido2(), "keyCurve": "P-384"}]],
+    ids=["several", "unusable"],
+)
+def test_passkeys_chief_cannot_use_leave_the_password(
+    fido2: list[dict[str, str]],
+) -> None:
+    login = bw_vault.login_from_item(_passkey_item(*fido2, password="pw-SECRET"))
+    assert (login.password, login.passkey) == ("pw-SECRET", None)
 
 
 def test_unreadable_bw_output_is_unavailable(tmp_path: Path) -> None:

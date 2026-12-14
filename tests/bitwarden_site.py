@@ -189,6 +189,11 @@ class Site:
                 f'<iframe src="http://inner.example.test:{self.port}/login"></iframe>'
             ),
             "/stuck": _login_form(extra='onsubmit="event.preventDefault()"'),
+            # A passkey button that never asks for one, beside a password form.
+            "/dead-passkey": _login_form()
+            + '<button type="button">Sign in with a passkey</button>',
+            "/passkey-help": _login_form()
+            + '<a href="/nothing">What is a passkey?</a>',
             "/nothing": "<p>Nothing to log in to</p>",
         }
 

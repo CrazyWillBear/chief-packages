@@ -543,9 +543,9 @@ def test_the_wrong_site_asks_for_no_approval(broker: Broker) -> None:
     assert broker.fill.calls == []
 
 
-def _with_passkey(rp_id: str) -> Any:
+def _with_passkey(rp_id: str, password: str = "") -> Any:
     passkey = bw_passkey.SitePasskey("cred", rp_id, "", 0, "key-SECRET")
-    return dataclasses.replace(LOGIN, passkey=passkey)
+    return dataclasses.replace(LOGIN, password=password, passkey=passkey)
 
 
 def test_a_passkey_for_another_site_asks_for_no_approval(broker: Broker) -> None:
@@ -561,8 +561,15 @@ def test_a_passkey_for_another_site_asks_for_no_approval(broker: Broker) -> None
     assert broker.fill.calls == []
 
 
-def test_a_passkey_for_the_tabs_site_asks_for_approval(broker: Broker) -> None:
-    broker.vault.found = _with_passkey("example.com")
+@pytest.mark.parametrize(
+    "rp_id,password",
+    [("example.com", ""), ("other.example", "pw-SECRET")],
+    ids=["passkey-for-the-site", "password-besides-another-sites-passkey"],
+)
+def test_a_login_the_tabs_site_can_take_asks_for_approval(
+    broker: Broker, rp_id: str, password: str
+) -> None:
+    broker.vault.found = _with_passkey(rp_id, password)
 
     async def scenario() -> None:
         await broker.pending()

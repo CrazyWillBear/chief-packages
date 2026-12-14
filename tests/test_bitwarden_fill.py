@@ -317,10 +317,12 @@ def test_the_tabs_url_is_read(chrome_port: int, site: bitwarden_site.Site) -> No
     assert asyncio.run(go()) == url
 
 
-def _passkey_login(item: str, rp_id: str = "localhost") -> bw_vault.Login:
+def _passkey_login(
+    item: str, rp_id: str = "localhost", password: str = ""
+) -> bw_vault.Login:
     fido2 = passkey_spike.bw_fido2_credential(KEY, rp_id, b"alice", "alice")
     passkey = bw_passkey.site_passkey(fido2)
-    return dataclasses.replace(_login(item), password="", passkey=passkey)
+    return dataclasses.replace(_login(item), password=password, passkey=passkey)
 
 
 class PasskeyPage:
@@ -494,3 +496,55 @@ def test_a_passkey_login_on_the_wrong_page_is_refused(
     url = f"http://127.0.0.1:{passkey_site.port}/passkey"
     _with_tab(chrome_port, url, scenario)
     assert passkey_site.passkey_logins == 0
+
+
+@pytest.mark.parametrize(
+    "host,page",
+    [
+        ("localhost", "/login"),
+        ("localhost", "/two-step"),
+        ("127.0.0.1", "/login"),  # the passkey is for localhost
+        ("localhost", "/dead-passkey"),
+        ("localhost", "/passkey-help"),
+    ],
+    ids=["no-button", "username-first", "another-rp", "never-asks", "help-link"],
+)
+def test_the_password_is_filled_where_the_passkey_cannot_sign_in(
+    chrome_port: int, passkey_site: bitwarden_site.Site, host: str, page: str
+) -> None:
+    async def scenario(tab: Recorder) -> None:
+        login = _passkey_login(f"http://{host}/", password=PASSWORD)
+        assert await bw_fill.sign_in(tab, login, settle=3) == "logged_in"
+
+    _with_tab(chrome_port, f"http://{host}:{passkey_site.port}{page}", scenario)
+    assert _posted_password(passkey_site) == ["/session"]
+
+
+def test_a_key_the_browser_will_not_take_leaves_the_password(
+    chrome_port: int, passkey_site: bitwarden_site.Site
+) -> None:
+    async def scenario(tab: Recorder) -> None:
+        login = _passkey_login("http://localhost/", password=PASSWORD)
+        assert login.passkey is not None
+        junk = dataclasses.replace(login.passkey, key_value="anVuaw")
+        login = dataclasses.replace(login, passkey=junk)
+        assert await bw_fill.sign_in(tab, login, settle=3) == "logged_in"
+        assert REMOVE in tab.methods()
+
+    url = f"http://localhost:{passkey_site.port}/dead-passkey"
+    _with_tab(chrome_port, url, scenario)
+    assert _posted_password(passkey_site) == ["/session"]
+
+
+def test_a_passkey_is_preferred_to_a_password(
+    chrome_port: int, passkey_site: bitwarden_site.Site
+) -> None:
+    async def scenario(tab: Recorder) -> None:
+        login = _passkey_login("http://localhost/", password=PASSWORD)
+        assert await bw_fill.sign_in(tab, login) == "logged_in"
+        assert "Input.insertText" not in tab.methods()
+
+    url = f"http://localhost:{passkey_site.port}/passkey"
+    _with_tab(chrome_port, url, scenario)
+    assert passkey_site.passkey_logins == 1
+    assert passkey_site.posts == []
