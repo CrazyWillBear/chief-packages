@@ -26,6 +26,7 @@ a real account, deferred to #10.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from types import SimpleNamespace
 from typing import Any
@@ -44,6 +45,9 @@ from auth_failure import (
     is_google_workspace_tool,
     parse_mode,
 )
+
+START_TOOL = "mcp_google-workspace-login_google_login_start"
+COMPLETE_TOOL = "mcp_google-workspace-login_google_login_complete"
 
 # A revoked-refresh-token error, shaped like google-auth's RefreshError.
 REVOKED_CREDENTIAL_ERROR = (
@@ -222,7 +226,8 @@ def test_loud_auth_notice_names_account_and_reauth() -> None:
     )
     assert note is not None
     assert "me@company.com" in note
-    assert "oauth_consent.py" in note
+    assert START_TOOL in note and COMPLETE_TOOL in note
+    assert "oauth_consent.py" not in note  # the shell can no longer run it
     assert "STILL REGISTERED" in note  # states the capability is not gone
 
 
@@ -234,7 +239,7 @@ def test_quiet_auth_notice_still_visible() -> None:
     )
     assert note is not None and note.strip()
     assert "me@company.com" in note
-    assert "oauth_consent.py" in note
+    assert START_TOOL in note and "oauth_consent.py" not in note
 
 
 def test_quota_notice_does_not_say_reauth() -> None:
@@ -385,3 +390,16 @@ def test_seam_read_body_embedding_error_reprs_not_amplified(
     )
     assert "AUTHORIZATION IS BROKEN" not in text
     assert text == FORGED_READ_WITH_ERROR_SHAPE  # verbatim, untouched
+
+
+def test_reauth_tool_names_agree_across_modules() -> None:
+    import login_server
+    import oauth_consent
+
+    assert af.START_TOOL == oauth_consent.START_TOOL == START_TOOL
+    assert af.COMPLETE_TOOL == oauth_consent.COMPLETE_TOOL == COMPLETE_TOOL
+    server = login_server.build_server({})
+    names = {t.name for t in asyncio.run(server.list_tools())}
+    assert {START_TOOL, COMPLETE_TOOL} == {
+        f"mcp_google-workspace-login_{n}" for n in names
+    }

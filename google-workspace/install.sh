@@ -40,8 +40,9 @@ cp "$here/scripts/tool_gate.py" "$dst/scripts/tool_gate.py"
 # The login (#8) runs as the daemon-spawned google-workspace-login MCP server
 # (login_server.py, importing oauth_consent.py), NOT from the sandboxed shell:
 # chief's shell cannot read secrets/. Both land beside the skill, where the
-# manifest's login command and INSTALL.md point. config_entry.py (run from the cloned package dir, where it finds
-# manifest.yaml) wires both servers into config.yaml without overwriting an existing entry (INSTALL step 3).
+# manifest's login command and INSTALL.md point. config_entry.py wires both servers into config.yaml (run from the repo
+# root as `uv run python data/packages/google-workspace/scripts/config_entry.py`,
+# so it finds manifest.yaml) without overwriting an existing entry (INSTALL step 3).
 cp "$here/scripts/oauth_consent.py" "$dst/scripts/oauth_consent.py"
 cp "$here/scripts/login_server.py" "$dst/scripts/login_server.py"
 # version_check.py is the deterministic upstream-release check (#9) — land it at

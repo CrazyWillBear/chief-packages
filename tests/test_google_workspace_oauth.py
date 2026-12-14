@@ -765,3 +765,22 @@ def test_install_documents_the_oauth_flow() -> None:
     text = INSTALL_PATH.read_text().lower()
     assert "paste" in text and "consent" in text
     assert "todo(#8)" not in text, "INSTALL.md still carries a TODO(#8) marker"
+
+
+def test_error_strings_point_at_the_login_tools_not_the_shell(
+    tmp_path: Path,
+) -> None:
+    """These strings reach the model through the login tools, so they must name
+    the tools — the shell can no longer run ``oauth_consent.py url``."""
+    with pytest.raises(StateMismatchError) as none_pending:
+        consume_pending_state("a@b.com", "s", credentials_dir=tmp_path)
+    build_consent_url(CLIENT, "a@b.com", credentials_dir=tmp_path)
+    with pytest.raises(StateMismatchError) as forged:
+        consume_pending_state("a@b.com", "forged", credentials_dir=tmp_path)
+    path = pending_state_path("a@b.com", tmp_path)
+    path.write_text(json.dumps({"state": "x"}))  # no issue time
+    with pytest.raises(ExpiredConsentError) as stale:
+        consume_pending_state("a@b.com", "x", credentials_dir=tmp_path)
+    for exc in (none_pending, forged, stale):
+        assert oc.START_TOOL in str(exc.value)
+        assert "`url " not in str(exc.value)

@@ -7,6 +7,7 @@ rewrite what is there.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 
 import config_entry as ce
@@ -108,6 +109,21 @@ def test_plan_is_idempotent() -> None:
     assert ce.plan(first, _desired(), REPO) == {}
 
 
+def test_show_reports_the_client_file_too() -> None:
+    existing = {
+        "google-workspace": {
+            "command": ["x"],
+            "env": {
+                "WORKSPACE_MCP_CREDENTIALS_DIR": "/t",
+                "GOOGLE_CLIENT_SECRET_PATH": "/c.json",
+                "GOOGLE_OAUTH_CLIENT_SECRET": "never-shown",
+            },
+        }
+    }
+    out = ce.describe(existing, REPO)
+    assert "/c.json" in out and "never-shown" not in out
+
+
 def test_show_reports_where_tokens_live() -> None:
     existing = {
         "google-workspace": {
@@ -133,3 +149,41 @@ def test_manifest_env_is_harmless_to_the_real_loader(core_available: bool) -> No
         "google-workspace",
         "google-workspace-login",
     }
+
+
+def _dir_of(entry: Mapping[str, object]) -> str:
+    existing = {"google-workspace": entry}
+    env = ce.plan(existing, _desired(), REPO)["google-workspace-login"]["env"]
+    return str(env["WORKSPACE_MCP_CREDENTIALS_DIR"])
+
+
+def test_tilde_is_expanded(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", "/Users/chief")
+    got = _dir_of(
+        {"command": ["x"], "env": {"WORKSPACE_MCP_CREDENTIALS_DIR": "~/tokens"}}
+    )
+    assert got == "/Users/chief/tokens"
+
+
+def test_cwd_and_directory_compose() -> None:
+    """uv resolves --directory against the process cwd, so an absolute cwd must
+    not drop it, and a relative one hangs off the repo."""
+    cmd = ["uv", "run", "--directory", "srv", "workspace-mcp"]
+    env = {"WORKSPACE_MCP_CREDENTIALS_DIR": "t"}
+    assert _dir_of({"command": cmd, "cwd": "/opt/gw", "env": env}) == "/opt/gw/srv/t"
+    assert _dir_of({"command": cmd, "cwd": "sub", "env": env}) == "/srv/chief/sub/srv/t"
+
+
+def test_directory_equals_form_and_absolute_directory() -> None:
+    env = {"WORKSPACE_MCP_CREDENTIALS_DIR": "t"}
+    eq = {"command": ["uv", "run", "--directory=srv", "x"], "env": env}
+    assert _dir_of(eq) == "/srv/chief/srv/t"
+    absolute = {"command": ["uv", "run", "--directory", "/abs/srv", "x"], "env": env}
+    assert _dir_of(absolute) == "/abs/srv/t"
+
+
+def test_missing_config_is_refused_not_created(tmp_path: Path) -> None:
+    target = tmp_path / "config.yaml"
+    assert ce.main(["merge", str(target)]) == 1
+    assert ce.main(["show", str(target)]) == 1
+    assert not target.exists()

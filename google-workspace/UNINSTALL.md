@@ -7,6 +7,11 @@ owner also revokes the grant on Google's side (step 6) — this uninstall cannot
 do that for them, and a half-completed revoke is worse than a clear instruction,
 so it deletes the local tokens and tells the owner exactly how to finish.
 
+0. **Record where the credentials really live, before anything is unwired.** Run
+   `uv run python data/packages/google-workspace/scripts/config_entry.py show` from
+   the repo root and note the token dir and client file it prints (an install may
+   keep them somewhere other than `secrets/google_tokens/`). Step 2 removes the
+   config entries `show` reads, so do this first.
 1. Delete the installed skill dir `skills/google-workspace/` (this also removes
    the copied helper scripts `gw_aliases.py`, `tool_gate.py`, `oauth_consent.py`,
    `login_server.py`, and `version_check.py`).
@@ -33,13 +38,18 @@ so it deletes the local tokens and tells the owner exactly how to finish.
    local data dir `data/google-workspace/` (the `aliases.txt` account aliases
    live here — owner data, but tied to this package; delete with the rest unless
    the owner asks to keep the alias list).
-4. **Delete the local Google credentials.** These tokens can send mail as the
-   owner, so removing the package must not leave them lying in the secret store:
-   - `secrets/google_tokens/` — every per-account `<address>.json` credential
-     **and** any leftover `.<address>.pending.json` consent-session files.
-     Delete the whole directory.
-   - `secrets/google_workspace_credentials` — the OAuth **client** JSON (the
-     desktop-app id/secret). Delete it too, to drop the client entirely.
+4. **Delete the local Google credentials — an OWNER action.** These tokens can
+   send mail as the owner, so removing the package must not leave them lying in
+   the secret store. chief's shell is sandboxed away from `secrets/` (on Linux an
+   `rm` there "succeeds" on an empty overlay while the real files stay), so do
+   **not** run these yourself. Give the owner the exact command, with the paths
+   recorded in step 0, to run in their own terminal, and wait for them to confirm:
+   ```
+   rm -rf <token dir>          # every <address>.json and any .<address>.pending.json
+   rm -f <client file>         # the OAuth client JSON (desktop-app id/secret)
+   ```
+   (Defaults: `secrets/google_tokens/` and `secrets/google_workspace_credentials`
+   under the repo root.)
 5. Remove the `google_workspace` config block from `config.yaml` if present
    (e.g. `trusted_authserv_id`, `auth_failure_mode`) — nothing reads it once the
    package is gone.

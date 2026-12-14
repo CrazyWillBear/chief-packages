@@ -51,7 +51,7 @@ answers, so the flow is predictable and nothing is assumed silently:
    server the daemon runs outside the sandbox. It reads the OAuth client, writes
    the per-account token, and returns only status text. The servers that run come
    from `config.yaml`'s `mcp_servers`, not from the manifest, so wire them first:
-   - **Inspect before touching anything.** Run
+   - **Inspect before touching anything.** From the repo root, run
      `uv run python data/packages/google-workspace/scripts/config_entry.py show` and
      **report to the owner where tokens actually live** (the line it prints). An
      install that predates this step may already have a hand-edited

@@ -57,6 +57,11 @@ import re
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
+#: The login tools the re-auth notice points at (kept equal to oauth_consent's by
+#: a test; this hook module stands alone, so it cannot import its sibling).
+START_TOOL = "mcp_google-workspace-login_google_login_start"
+COMPLETE_TOOL = "mcp_google-workspace-login_google_login_complete"
+
 if TYPE_CHECKING:
     from chief.hooks.posttool import PostToolVerdict
     from chief.provider.base import ToolCall
@@ -244,7 +249,7 @@ def failure_notice(
     if mode is AuthFailureMode.QUIET:
         return (
             f"⚠ Google Workspace authorization broken{acct} (revoked/expired) — "
-            "re-authorize with oauth_consent.py (tools still registered)."
+            f"re-authorize with {START_TOOL} (tools still registered)."
         )
     account_arg = account or "<account>"
     return (
@@ -254,10 +259,10 @@ def failure_notice(
         "will keep failing until the owner re-authorizes. Do NOT tell the owner "
         "an action succeeded when the call failed; surface this and ask them to "
         "re-consent by paste:\n"
-        f"  uv run python skills/google-workspace/scripts/oauth_consent.py url "
-        f"{account_arg}\n"
-        f"  uv run python skills/google-workspace/scripts/oauth_consent.py "
-        f'exchange {account_arg} "<pasted redirect>"'
+        f"  1. call {START_TOOL} with account={account_arg} and give the owner "
+        "the URL it returns\n"
+        f"  2. call {COMPLETE_TOOL} with account={account_arg} and the redirect "
+        "they paste back, exactly as sent"
     )
 
 

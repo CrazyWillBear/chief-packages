@@ -8,15 +8,17 @@ is left alone when present, and the login server is pointed at the token dir and
 client file the main entry already uses. ``${repo}`` in the manifest's env is the
 repo root; paths are written absolute so the server's cwd cannot matter.
 
-    uv run python skills/google-workspace/scripts/config_entry.py show
-    uv run python skills/google-workspace/scripts/config_entry.py merge
+    uv run python data/packages/google-workspace/scripts/config_entry.py show
+    uv run python data/packages/google-workspace/scripts/config_entry.py merge
 
-Run from the chief repo root with chief's own env (it writes through core's
-``chief.config.write.merge_config``).
+Run from the chief repo root (the cloned package, where it finds manifest.yaml,
+is the script path) with chief's own env: it writes through core's
+``chief.config.write.merge_config`` and refuses when ``config.yaml`` is absent.
 """
 
 from __future__ import annotations
 
+import os
 import posixpath
 import sys
 from collections.abc import Mapping
@@ -52,20 +54,29 @@ def _env_value(entry: Mapping[str, Any], keys: tuple[str, ...]) -> str | None:
     return next((env[k] for k in keys if env.get(k)), None)
 
 
+def _directory_arg(command: list[str]) -> str | None:
+    """The value of uv's ``--directory X`` / ``--directory=X``, if any."""
+    for i, part in enumerate(command):
+        if part == "--directory" and i + 1 < len(command):
+            return command[i + 1]
+        if part.startswith("--directory="):
+            return part.split("=", 1)[1]
+    return None
+
+
 def _base_dir(entry: Mapping[str, Any], repo: Path) -> PurePosixPath:
-    """Where the entry's server resolves relative paths: ``cwd``, else the
-    ``--directory`` its command gives (uv changes cwd), else the daemon's."""
+    """Where the entry's server resolves relative paths: the daemon's cwd (repo),
+    then the entry's ``cwd``, then uv's ``--directory`` (uv resolves that against
+    the process cwd). An absolute part replaces what came before it."""
     base = PurePosixPath(str(repo))
-    command = entry.get("command") or []
-    if "--directory" in command:
-        base = base / command[command.index("--directory") + 1]
-    if entry.get("cwd"):
-        base = base / str(entry["cwd"])
+    for part in (entry.get("cwd"), _directory_arg(entry.get("command") or [])):
+        if part:
+            base = base / os.path.expanduser(str(part))
     return base
 
 
 def _absolute(value: str, base: PurePosixPath) -> str:
-    return posixpath.normpath(str(base / value))
+    return posixpath.normpath(str(base / os.path.expanduser(value)))
 
 
 def plan(
@@ -123,8 +134,11 @@ def describe(existing: Mapping[str, Any], repo: Path) -> str:
             "(~/.google_workspace_mcp/credentials)"
         )
     where = _absolute(dir_value, _base_dir(main, repo))
+    base = _base_dir(main, repo)
+    client = _env_value(main, _CLIENT_KEYS)
+    client_note = f"; client file {_absolute(client, base)}" if client else ""
     login = "present" if LOGIN in existing else "missing"
-    return f"{MAIN}: tokens in {where}; {LOGIN}: {login}"
+    return f"{MAIN}: tokens in {where}{client_note}; {LOGIN}: {login}"
 
 
 def main(argv: list[str]) -> int:
@@ -134,11 +148,17 @@ def main(argv: list[str]) -> int:
         print("usage: config_entry.py show|merge [config.yaml]", file=sys.stderr)
         return 2
     path = Path(argv[1] if len(argv) > 1 else "config.yaml")
+    if not path.is_file():
+        print(
+            f"config_entry: {path} not found — run from the chief repo root",
+            file=sys.stderr,
+        )
+        return 1
     repo = Path.cwd()
     manifest = yaml.safe_load(
         (Path(__file__).resolve().parent.parent / "manifest.yaml").read_text()
     )
-    raw = yaml.safe_load(path.read_text()) if path.exists() else None
+    raw = yaml.safe_load(path.read_text())
     existing = (raw or {}).get("mcp_servers") or {}
     if argv[0] == "show":
         print(describe(existing, repo))

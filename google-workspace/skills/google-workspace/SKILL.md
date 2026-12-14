@@ -197,11 +197,14 @@ upstream server reads, so the file the login writes is the file the server loads
 A **second account** authorizes independently — its own `<address>.json` —
 without touching the first.
 
-> **Where tokens live.** The login server and the `workspace-mcp` server read the
-> same two env keys from their `config.yaml` entries —
-> `WORKSPACE_MCP_CREDENTIALS_DIR` (token dir) and `GOOGLE_CLIENT_SECRET_PATH`
-> (client file) — so they cannot disagree. `scripts/config_entry.py` keeps them
-> in step (INSTALL.md step 3). `config_entry.py show` (run from the cloned package, `data/packages/google-workspace/scripts/`) reports the live token dir.
+> **Where tokens live.** The login server and the `workspace-mcp` server each
+> take the token dir and client file from their own `config.yaml` entry's env
+> (`WORKSPACE_MCP_CREDENTIALS_DIR`, `GOOGLE_CLIENT_SECRET_PATH`). They only agree
+> because `scripts/config_entry.py merge` copies the main entry's values into the
+> login entry — and it only fills keys that are missing, so a hand-edited login
+> entry can drift. Check with `uv run python
+> data/packages/google-workspace/scripts/config_entry.py show` (from the repo
+> root), which prints the live token dir.
 
 > **Mock-debt (#8 → #10).** The token exchange speaks the real OAuth2 code grant
 > — pointed at Google's `token_uri` it is live. It was built and tested against a
