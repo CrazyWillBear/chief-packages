@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import bw_protocol
 import pytest
@@ -70,3 +71,38 @@ def test_silent_client_times_out(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_encode_is_one_compact_line() -> None:
     assert bw_protocol.encode({"a": 1, "b": "x\ny"}) == b'{"a":1,"b":"x\\ny"}\n'
+
+
+def _run_request(**change: str | None) -> bytes:
+    request: dict[str, str | None] = {
+        "op": "vault_run_with_secret",
+        "item": "X",
+        "var": "TOKEN",
+        "command": "true",
+        "session": "s",
+        **change,
+    }
+    return json.dumps({k: v for k, v in request.items() if v is not None}).encode()
+
+
+@pytest.mark.parametrize("field", [None, "pin"])
+def test_a_run_request_parses_with_or_without_a_field(field: str | None) -> None:
+    data = _run_request(field=field)
+    assert _read(data + b"\n") == json.loads(data)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"extra": "x"},
+        {"command": None},
+        {"field": ""},
+        {"var": "1X"},
+        {"var": "A-B"},
+        {"var": "A B"},
+        {"var": "x" * 129},
+    ],
+)
+def test_a_bad_run_request_is_rejected(change: dict[str, str | None]) -> None:
+    with pytest.raises(bw_protocol.BadRequest):
+        _read(_run_request(**change) + b"\n")

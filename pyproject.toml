@@ -89,7 +89,7 @@ module = [
     "chrome_launch", "login_bridge", "login_sessions", "login_viewer", "browser_host",
     "browser_pool", "playwright_child", "login_host", "url_policy", "exa_wire",
     "bw_protocol", "bw_peer", "bw_vault", "bw_broker", "bw_relay",
-    "bw_match", "bw_fill", "bw_approvals", "bw_approval_page",
+    "bw_match", "bw_fill", "bw_approvals", "bw_approval_page", "bw_run",
     "tab_lookup", "passkey_spike",
 ]
 ignore_missing_imports = true

@@ -19,10 +19,12 @@ from typing import Any
 
 from bw_approvals import (
     ALWAYS,
+    FILL,
     LOCKED,
     ONCE,
     PASSKEY,
     PIN,
+    RUN,
     ApprovalError,
     Approvals,
     Passkey,
@@ -59,7 +61,10 @@ HEADERS = {
     "X-Frame-Options": "DENY",
     "Content-Security-Policy": "frame-ancestors 'none'",
 }
-ACTIONS = {"fill_login": "log in: fill username and password and submit"}
+ACTIONS = {
+    FILL: "log in: fill username and password and submit",
+    RUN: "run a command with the secret in an environment variable",
+}
 
 SCRIPT = r"""
 const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)))
@@ -191,19 +196,38 @@ def build_app(approvals: Approvals, mode: str = PASSKEY) -> Starlette:
         found = approvals.get(request.path_params["id"])
         if found is None or found.state != "pending":
             return _gone("This request was already answered or has expired.")
-        rows = "".join(
-            f"<p><b>{label}:</b> {escape(value)}</p>"
-            for label, value in (
-                ("Item", found.item),
-                ("Site", found.site),
-                ("Chat session", found.session),
-                ("Action", ACTIONS.get(found.action, found.action)),
+        if found.action == RUN:
+            title = "Approve a command?"
+            secret = f"hidden field {found.field}" if found.field else "password"
+            always = "Always, any command (60 days)"
+            note = (
+                "<p><b>Once</b> runs only the command above. <b>Always</b> lets chief "
+                "run any command, not only this one, with this item's password or "
+                "any of its hidden fields, for 60 days without asking you.</p>"
             )
+            shown = [
+                ("Item", found.item),
+                ("Secret", secret),
+                ("Variable", found.var),
+                ("Command", found.command),
+            ]
+        else:
+            title = "Approve a login?"
+            always, note = "Always (60 days)", ""
+            shown = [("Item", found.item), ("Site", found.site)]
+        shown += [
+            ("Chat session", found.session),
+            ("Action", ACTIONS.get(found.action, found.action)),
+        ]
+        rows = "".join(
+            f"<p><b>{label}:</b> <span style='white-space:pre-wrap'>"
+            f"{escape(value)}</span></p>"
+            for label, value in shown
         )
         send, entry = "bwApprove", ""
         if mode == PIN:
             if approvals.pin_locked():
-                return _html("Approve a login?", f"{rows}<p>{LOCKED}</p>")
+                return _html(title, f"{rows}<p>{LOCKED}</p>")
             send = "bwApprovePin"
             entry = (
                 "<p>Approved with a PIN, which is weaker than a passkey.</p>"
@@ -211,9 +235,9 @@ def build_app(approvals: Approvals, mode: str = PASSKEY) -> Starlette:
         buttons = "".join(
             f"<button onclick=\"act(() => {send}('{choice}'), 'Approved.')\">"
             f"{label}</button>"
-            for choice, label in ((ONCE, "Once"), (ALWAYS, "Always (60 days)"))
+            for choice, label in ((ONCE, "Once"), (ALWAYS, always))
         )
-        return _html("Approve a login?", rows + entry + buttons)
+        return _html(title, rows + note + entry + buttons)
 
     async def approve_options(request: Request) -> Response:
         body = await _body(request, approvals.origin)
@@ -349,8 +373,13 @@ def build_app(approvals: Approvals, mode: str = PASSKEY) -> Starlette:
                 return "never"
             return datetime.fromtimestamp(stamp, UTC).strftime("%Y-%m-%d %H:%M UTC")
 
+        def where(entry: dict[str, Any]) -> str:
+            if entry.get("action") == RUN:
+                return "for commands"
+            return f"on {escape(entry['site'])}"
+
         rows = "".join(
-            f"<p><b>{escape(e['item'])}</b> on {escape(e['site'])}<br>"
+            f"<p><b>{escape(e['item'])}</b> {where(e)}<br>"
             f"approved {when(e['approved'])}, last used {when(e['last_used'])}<br>"
             f'<button data-item="{escape(e["item_id"])}" '
             "onclick=\"act(() => bwRevoke(this), 'Revoked.')\">Revoke</button></p>"

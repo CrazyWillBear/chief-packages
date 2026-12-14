@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """bitwarden: the MCP server chief talks to.
 
-It holds no secrets and makes no decisions: each tool call is one request to the
-broker's socket (``BW_BROKER_SOCKET``), and the broker decides what comes back.
-A fill and its status also name the calling chief session (the ``chief/thread``
-request meta), so the broker can find its browser tab. stdout belongs to the MCP
-protocol.
+It makes no decisions: each tool call is one request to the broker's socket
+(``BW_BROKER_SOCKET``), and the broker decides what comes back. It holds a secret
+only when the broker answers an approved run: it runs the command as chief and
+returns the scrubbed output (``bw_run``). A fill, a run and their status also
+name the calling chief session (the ``chief/thread`` request meta). stdout belongs
+to the MCP protocol.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import os
 import socket
 from typing import Any
 
+import bw_run
 from bw_protocol import MAX_RESPONSE_BYTES, encode
 from mcp import types
 from mcp.server.lowlevel import Server
@@ -57,9 +59,10 @@ VAULT_FILL_LOGIN_TOOL = types.Tool(
 VAULT_STATUS_TOOL = types.Tool(
     name="vault_status",
     description=(
-        "Follow up a pending vault_fill_login. Once the owner has approved, this "
-        "fills the login into this session's current tab and returns what "
-        "vault_fill_login would. An approval can be used once."
+        "Follow up a pending vault_fill_login or vault_run_with_secret. Once the "
+        "owner has approved, this fills the login into this session's current tab, "
+        "or runs the approved command, and returns what that tool would. An "
+        "approval can be used once."
     ),
     inputSchema={
         "type": "object",
@@ -69,8 +72,42 @@ VAULT_STATUS_TOOL = types.Tool(
         "required": ["id"],
     },
 )
-# tool -> the argument it passes on, beside the calling session
-SESSION_TOOLS = {VAULT_FILL_LOGIN_TOOL.name: "item", VAULT_STATUS_TOOL.name: "id"}
+VAULT_RUN_WITH_SECRET_TOOL = types.Tool(
+    name="vault_run_with_secret",
+    description=(
+        "Run a shell command with a shared login's secret in an environment "
+        "variable: its password, or a hidden custom field named by 'field'. The "
+        "command refers to it as $VAR. Returns the exit code, stdout and stderr "
+        "with the literal value replaced by [redacted]; encoded or split output "
+        "gets through, so do not print or transform it. Unless the owner has "
+        "chosen 'always' for running commands with the item it returns pending "
+        "first, with a link: send the owner that link, and once they approve call "
+        "vault_status with the id. The command is killed after 120 s, and output "
+        "is capped at 32 KiB per stream."
+    ),
+    inputSchema={
+        "type": "object",
+        "properties": {
+            "item": {
+                "type": "string",
+                "description": "the item name as vault_list shows it",
+            },
+            "var": {"type": "string", "description": "environment variable to set"},
+            "command": {"type": "string", "description": "run by /bin/sh -c"},
+            "field": {
+                "type": "string",
+                "description": "a hidden custom field, instead of the password",
+            },
+        },
+        "required": ["item", "var", "command"],
+    },
+)
+# tool -> the arguments it passes on, beside the calling session
+SESSION_TOOLS = {
+    VAULT_FILL_LOGIN_TOOL.name: ("item",),
+    VAULT_STATUS_TOOL.name: ("id",),
+    VAULT_RUN_WITH_SECRET_TOOL.name: ("item", "var", "command"),
+}
 PENDING = (
     "pending: ask the owner to approve at {link}, then call vault_status with id {id}"
 )
@@ -81,6 +118,7 @@ NO_SESSION = (
 NO_BROKER = "error: the bitwarden broker is not running (no socket at {path})"
 NO_ANSWER = "error: the bitwarden broker did not answer"
 NO_SOCKET = "error: BW_BROKER_SOCKET is not set"
+NOT_STARTED = "error: the command could not start"
 UNKNOWN_TOOL = "error: unknown tool {name}"
 
 
@@ -127,7 +165,12 @@ def _result(text: str, is_error: bool = False) -> types.CallToolResult:
 
 def build_server(socket_path: str | None) -> Server[Any, Any]:
     server: Server[Any, Any] = Server("bitwarden")
-    tools = [VAULT_LIST_TOOL, VAULT_FILL_LOGIN_TOOL, VAULT_STATUS_TOOL]
+    tools = [
+        VAULT_LIST_TOOL,
+        VAULT_FILL_LOGIN_TOOL,
+        VAULT_STATUS_TOOL,
+        VAULT_RUN_WITH_SECRET_TOOL,
+    ]
 
     def calling_thread() -> str | None:
         meta = server.request_context.meta
@@ -147,19 +190,30 @@ def build_server(socket_path: str | None) -> Server[Any, Any]:
         if socket_path is None:
             return _result(NO_SOCKET, is_error=True)
         request = {"op": name}
-        key = SESSION_TOOLS.get(name)
-        if key is not None:
+        keys = SESSION_TOOLS.get(name)
+        if keys is not None:
             thread = calling_thread()
             if thread is None:  # never guess whose tab to fill
                 return _result(NO_SESSION.format(name=name), is_error=True)
-            request[key] = str((arguments or {}).get(key, ""))
+            given = arguments or {}
+            request.update({key: str(given.get(key, "")) for key in keys})
+            if name == VAULT_RUN_WITH_SECRET_TOOL.name and given.get("field"):
+                request["field"] = str(given["field"])
             request["session"] = thread
         reply = await relay(socket_path, request)
         if reply.get("ok") is not True:
             return _result(str(reply.get("error", NO_ANSWER)), is_error=True)
         if reply.get("status") == "pending":
             return _result(PENDING.format(link=reply["link"], id=reply["id"]))
-        if key is not None:
+        if reply.get("status") == "run":
+            try:
+                outcome = await bw_run.run(
+                    reply["command"], reply["var"], reply["value"]
+                )
+            except (OSError, ValueError):  # its text could hold the value
+                return _result(NOT_STARTED, is_error=True)
+            return _result(outcome)
+        if keys is not None:
             return _result(str(reply["status"]))
         return _result(json.dumps({"items": reply["items"]}))
 
