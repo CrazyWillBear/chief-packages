@@ -367,7 +367,12 @@ def test_set_pin_asks_twice_and_prints_no_pin(
 
 @pytest.mark.parametrize(
     "granted,other",
-    [(bw_approvals.RUN, bw_approvals.FILL), (bw_approvals.FILL, bw_approvals.RUN)],
+    [
+        (bw_approvals.RUN, bw_approvals.FILL),
+        (bw_approvals.FILL, bw_approvals.RUN),
+        (bw_approvals.FILL, bw_approvals.ROTATE),
+        (bw_approvals.ROTATE, bw_approvals.FILL),
+    ],
 )
 def test_a_standing_approval_covers_only_its_action(
     approvals: bw_approvals.Approvals, granted: str, other: str
@@ -424,3 +429,74 @@ def test_a_run_request_keeps_what_will_run(
     found = approvals.get(request_id)
     assert found is not None
     assert (found.var, found.command, found.field) == ("", "", "")
+
+
+def test_standing_approvals_are_listed_and_revoked_per_action(
+    approvals: bw_approvals.Approvals,
+) -> None:
+    approvals.approve(_request(approvals), bw_approvals.ALWAYS)
+    rotate = approvals.request(
+        "id-1", "Example", "https://example.com", "s1", bw_approvals.ROTATE
+    )
+    approvals.approve(rotate, bw_approvals.ALWAYS)
+    assert [(e["item_id"], e["action"]) for e in approvals.list_standing()] == [
+        ("id-1", bw_approvals.FILL),
+        ("rotate:id-1", bw_approvals.ROTATE),
+    ]
+    assert approvals.revoke("rotate:id-1")
+    assert approvals.standing("id-1")
+    assert not approvals.standing("id-1", bw_approvals.ROTATE)
+    assert approvals.get(rotate) is None  # its unused "always" went too
+
+
+def test_a_create_request_keeps_the_username(
+    approvals: bw_approvals.Approvals,
+) -> None:
+    request_id = approvals.request(
+        "https://example.com",
+        "Example",
+        "https://example.com",
+        "s1",
+        bw_approvals.CREATE,
+        username="bob@example.com",
+    )
+    request = approvals.get(request_id)
+    assert request is not None
+    assert request.username == "bob@example.com"
+
+
+def test_an_unfinished_rotation_blocks_all_but_an_approved_retry(
+    approvals: bw_approvals.Approvals, directory: Path, clock: Clock
+) -> None:
+    assert approvals.begin_rotation("id-1", retry=False) is False
+    assert approvals.unfinished("id-1") and not approvals.unfinished("id-2")
+    with pytest.raises(bw_approvals.ApprovalError, match="under way"):
+        approvals.begin_rotation("id-1", retry=True)
+    waiting = [
+        approvals.request("id-1", "Example", "https://example.com", "s1", action)
+        for action in (bw_approvals.ROTATE, bw_approvals.RETRY)
+    ]
+    fill = approvals.request("id-1", "Example", "https://example.com", "s1")
+    approvals.end_rotation("id-1", unfinished=True)
+    assert [approvals.get(r) for r in waiting] == [None, None]
+    assert approvals.get(fill) is not None
+    restarted = bw_approvals.Approvals(
+        directory, URL, clock
+    )  # the mark outlives the broker
+    with pytest.raises(bw_approvals.ApprovalError, match="did not finish"):
+        restarted.begin_rotation("id-1", retry=False)
+    assert restarted.begin_rotation("id-1", retry=True) is True
+    restarted.end_rotation("id-1", unfinished=False)
+    assert not restarted.unfinished("id-1")
+
+
+def test_a_retry_cannot_be_approved_always(
+    approvals: bw_approvals.Approvals,
+) -> None:
+    request_id = approvals.request(
+        "id-1", "Example", "https://example.com", "s1", bw_approvals.RETRY
+    )
+    with pytest.raises(bw_approvals.ApprovalError, match="only once"):
+        approvals.approve(request_id, bw_approvals.ALWAYS)
+    assert approvals.list_standing() == []
+    approvals.approve(request_id, bw_approvals.ONCE)

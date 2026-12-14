@@ -30,6 +30,18 @@ def test_a_fill_request_parses() -> None:
     assert _read(data) == {"op": "vault_fill_login", "item": "X", "session": "s"}
 
 
+@pytest.mark.parametrize(
+    "request_",
+    [
+        {"op": "vault_create_login", "item": "X", "username": "u", "session": "s"},
+        {"op": "vault_rotate", "item": "X", "session": "s"},
+    ],
+    ids=["create", "rotate"],
+)
+def test_a_write_request_parses(request_: dict[str, str]) -> None:
+    assert _read(bw_protocol.encode(request_)) == request_
+
+
 def test_a_status_request_parses() -> None:
     data = b'{"op":"vault_status","id":"r","session":"s"}\n'
     assert _read(data) == {"op": "vault_status", "id": "r", "session": "s"}
@@ -44,6 +56,9 @@ def test_a_status_request_parses() -> None:
         b'{"op":"vault_fill_login","item":"","session":"s"}\n',
         b'{"op":"vault_fill_login","item":5,"session":"s"}\n',
         b'{"op":"vault_list","item":"X"}\n',
+        b'{"op":"vault_create_login","item":"X","session":"s"}\n',
+        b'{"op":"vault_rotate","item":"X","session":"s","password":"p"}\n',
+        b'{"op":"vault_rotate","item":"X"}\n',
         b"junk\n",
         b"\xff\xfe\n",
         b"[]\n",

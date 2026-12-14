@@ -1,7 +1,7 @@
 """The whole slice against a real Vaultwarden and the real ``bw``:
 MCP client -> relay -> broker process -> ``bw`` -> server (over HTTPS), and for
-fills -> tab lookup -> a headless Chrome tab on a local site, after the owner
-approves on the broker's page with a virtual passkey.
+fills, sign-ups and password changes -> tab lookup -> a headless Chrome tab on a
+local site, after the owner approves on the broker's page with a virtual passkey.
 
 Needs docker, ``bw`` (``npm i -g @bitwarden/cli``) and Google Chrome. Without
 them the tests skip; with ``BITWARDEN_E2E_REQUIRED=1`` they fail instead. The
@@ -53,6 +53,7 @@ COUNTING_PASSKEY = {
     **passkey_spike.bw_fido2_credential(PASSKEY_KEY, "localhost", b"alice", "alice"),
     "counter": "5",
 }
+ROTATE_PASSWORD = "pw-SECRET-rotate"
 SECRETS = (
     "pw-SECRET-e2e",
     "notes-SECRET-e2e",
@@ -60,11 +61,17 @@ SECRETS = (
     SITE_PASSWORD,
     PASSKEY["keyValue"],
     COUNTING_PASSKEY["keyValue"],
+    ROTATE_PASSWORD,
 )
 SITE_URI = "http://127.0.0.1/"
 LOGIN_URIS = ["https://example.com", "https://login.example.com"]
+ROTATING = ("E2E Rotate", "E2E Rotate Broken")  # shared through the collection
 ITEMS = [  # in reverse name order
     {"name": "E2E Site", "sites": [SITE_URI], "username": "alice"},
+    *(
+        {"name": name, "sites": [SITE_URI], "username": "alice"}
+        for name in reversed(ROTATING)
+    ),
     {"name": "E2E Passkey", "sites": [PASSKEY_URI], "username": "alice"},
     {
         "name": "E2E Login",
@@ -124,6 +131,16 @@ class Server:
     bw: str
     credentials: Path
     cert: Path
+    appdata: str  # the owner's own ``bw``, to look at what the broker wrote
+    session: str
+    org: str
+    collection: str
+
+    def owner_bw(self, *args: str) -> str:
+        ca_env = {"NODE_EXTRA_CA_CERTS": str(self.cert)}
+        return bitwarden_seed.run_bw(
+            self.bw, self.appdata, *args, BW_SESSION=self.session, **ca_env
+        )
 
 
 def _docker(*args: str) -> str:
@@ -181,6 +198,10 @@ def server(workdir: Path) -> Iterator[Server]:
         "SIGNUPS_ALLOWED=true",
         "-e",
         "I_REALLY_WANT_VOLATILE_STORAGE=true",
+        # ``bw`` asks for a token on every sync; the default limit of 10 a minute
+        # is one this module's brokers can reach.
+        "-e",
+        "LOGIN_RATELIMIT_MAX_BURST=1000",
         "-v",
         f"{tls}:/ssl:ro",
         "-e",
@@ -190,14 +211,35 @@ def server(workdir: Path) -> Iterator[Server]:
     try:
         url = f"https://{_docker('port', container, '80/tcp').splitlines()[0]}"
         _wait_alive(url, cert)
-        bitwarden_seed.register(url, EMAIL, PASSWORD, cert)
+        public_key = bitwarden_seed.register(url, EMAIL, PASSWORD, cert)
+        org = bitwarden_seed.create_organization(url, EMAIL, PASSWORD, cert, public_key)
         appdata = str(workdir / "seed-appdata")
         bitwarden_seed.run_bw(bw, appdata, "config", "server", url, **ca_env)
         session = bitwarden_seed.run_bw(
             bw, appdata, "login", EMAIL, PASSWORD, "--raw", **ca_env
         )
-        for item in SEED:
-            bitwarden_seed.add_login(bw, appdata, item, BW_SESSION=session, **ca_env)
+        extra = {"BW_SESSION": session, **ca_env}
+        bitwarden_seed.run_bw(bw, appdata, "sync", **extra)
+        collections = json.loads(
+            bitwarden_seed.run_bw(bw, appdata, "list", "collections", **extra)
+        )
+        [collection] = [c["id"] for c in collections if c["organizationId"] == org]
+        rotating = [
+            {
+                "type": 1,
+                "name": name,
+                "organizationId": org,
+                "collectionIds": [collection],
+                "login": {
+                    "username": "alice",
+                    "password": ROTATE_PASSWORD,
+                    "uris": [{"uri": SITE_URI}],
+                },
+            }
+            for name in ROTATING
+        ]
+        for item in (*SEED, *rotating):
+            bitwarden_seed.add_login(bw, appdata, item, **extra)
 
         client_id, client_secret = bitwarden_seed.api_key(url, EMAIL, PASSWORD, cert)
         credentials = workdir / "credentials.json"
@@ -211,7 +253,9 @@ def server(workdir: Path) -> Iterator[Server]:
                 }
             )
         )
-        yield Server(container, url, bw, credentials, cert)
+        yield Server(
+            container, url, bw, credentials, cert, appdata, session, org, collection
+        )
     finally:
         _docker("rm", "-f", "-v", container)
 
@@ -316,6 +360,7 @@ def fill_broker(
         ("--approvals", str(approving.directory)),
         ("--approval-url", approving.url),
         ("--approval-port", str(approving.port)),
+        ("--collection", server.collection),
     )
     extra = [part for flag in flags for part in flag]
     yield from _broker(server, workdir, "fill", os.getuid(), *extra)
@@ -375,6 +420,24 @@ def browser(
     return Browser(fill_broker, workdir / "tabs.sock", chrome_port, site)
 
 
+@pytest.fixture(scope="module")
+def rotating_site() -> Iterator[bitwarden_site.Site]:
+    site = bitwarden_site.Site(ROTATE_PASSWORD)
+    yield site
+    site.close()
+
+
+@pytest.fixture
+def rotating_browser(
+    fill_broker: str,
+    workdir: Path,
+    chrome_port: int,
+    rotating_site: bitwarden_site.Site,
+) -> Browser:
+    rotating_site.posts.clear()
+    return Browser(fill_broker, workdir / "tabs.sock", chrome_port, rotating_site)
+
+
 SESSION = {"chief/thread": "s1"}
 
 
@@ -424,7 +487,9 @@ def test_bad_requests_are_rejected(broker: str, data: bytes) -> None:
     assert reply["error"].startswith("error: bad request: ")
 
 
-def _owner_approves_always(chrome_port: int, approving: Approving, link: str) -> None:
+def _owner_approves(
+    chrome_port: int, approving: Approving, link: str, choice: str
+) -> None:
     """Enrol a passkey on the broker's page, then approve ``link`` with it."""
 
     async def go() -> None:
@@ -435,7 +500,7 @@ def _owner_approves_always(chrome_port: int, approving: Approving, link: str) ->
             await phone.visit(approvals.enroll_link(token))
             await phone.run("bwEnroll()")
             await phone.visit(link)
-            await phone.run("bwApprove('always')")
+            await phone.run(f"bwApprove({choice!r})")
         finally:
             await phone.close()
 
@@ -454,7 +519,7 @@ def test_a_fill_waits_for_the_owners_passkey(
     assert link == f"{approving.url}/approve/{request_id}"
     assert browser.site.posts == []
 
-    _owner_approves_always(chrome_port, approving, link)
+    _owner_approves(chrome_port, approving, link, "always")
     assert browser.site.posts == []
 
     done = browser.fill(url, SESSION, "vault_status", {"id": request_id})
@@ -483,7 +548,7 @@ def test_run_with_secret_waits_for_approval_then_scrubs(
     link = text.partition("approve at ")[2].partition(",")[0]
     request_id = text.rpartition(" ")[2]
 
-    _owner_approves_always(chrome_port, approving, link)
+    _owner_approves(chrome_port, approving, link, "always")
     assert call("vault_status", {"id": request_id}) == (False, ran)
     # The standing approval: the hidden field runs at once.
     assert call("vault_run_with_secret", {**wanted, "field": "pin"}) == (False, ran)
@@ -538,7 +603,7 @@ def test_a_passkey_login_waits_for_approval_then_signs_in(
     request_id = text.rpartition(" ")[2]
     assert browser.site.passkey_logins == 0
 
-    _owner_approves_always(chrome_port, approving, link)
+    _owner_approves(chrome_port, approving, link, "always")
     done = browser.fill(url, SESSION, "vault_status", {"id": request_id})
     assert done == (False, "logged_in")
     assert browser.site.passkey_logins == 1
@@ -567,13 +632,132 @@ def test_a_counting_passkeys_uses_are_saved_to_the_vault(
     is_error, text = browser.fill(url, SESSION, arguments=item)
     assert not is_error, text
     link = text.partition("approve at ")[2].partition(",")[0]
-    _owner_approves_always(chrome_port, approving, link)
+    _owner_approves(chrome_port, approving, link, "always")
     before = len(browser.site.sign_counts)
     done = browser.fill(url, SESSION, "vault_status", {"id": text.rpartition(" ")[2]})
     assert done == (False, "logged_in")
     # The site refuses a count that does not rise: the first one must be saved.
     assert browser.fill(url, SESSION, arguments=item) == (False, "logged_in")
     assert browser.site.sign_counts[before:] == [6, 7]
+
+
+def _vault_item(server: Server, name: str) -> dict[str, Any] | None:
+    """The item as the server holds it now, seen by the owner."""
+    server.owner_bw("sync")
+    found = json.loads(server.owner_bw("list", "items", "--search", name))
+    named: list[dict[str, Any]] = [i for i in found if i["name"] == name]
+    assert len(named) <= 1
+    return named[0] if named else None
+
+
+def _approve_and_follow_up(
+    browser: Browser,
+    chrome_port: int,
+    approving: Approving,
+    url: str,
+    pending: str,
+) -> tuple[bool, str]:
+    """The owner approves a ``pending`` reply once; then ``vault_status``."""
+    link = pending.partition("approve at ")[2].partition(",")[0]
+    _owner_approves(chrome_port, approving, link, "once")
+    return browser.fill(url, SESSION, "vault_status", {"id": pending.split()[-1]})
+
+
+def test_a_new_login_is_saved_to_the_collection_and_signed_up(
+    server: Server,
+    browser: Browser,
+    chrome_port: int,
+    approving: Approving,
+    workdir: Path,
+) -> None:
+    url = browser.url("/signup")
+    arguments = {"item": "E2E Created", "username": "chief@example.com"}
+    is_error, asked = browser.fill(url, SESSION, "vault_create_login", arguments)
+    assert not is_error, asked
+    assert asked.startswith("pending: "), asked
+    assert browser.site.posts == []
+    assert _vault_item(server, "E2E Created") is None
+
+    done = _approve_and_follow_up(browser, chrome_port, approving, url, asked)
+    assert done == (False, "created")
+
+    item = _vault_item(server, "E2E Created")
+    assert item is not None
+    assert item["organizationId"] == server.org
+    assert item["collectionIds"] == [server.collection]
+    assert item["login"]["username"] == "chief@example.com"
+    password = item["login"]["password"]
+    assert [(path, form) for path, _, form in browser.site.posts] == [
+        (
+            "/signup",
+            {
+                "username": "chief@example.com",
+                "password": password,
+                "confirm": password,
+            },
+        )
+    ]
+    for text in (asked, done[1], (workdir / "fill.log").read_text()):
+        assert password not in text
+
+
+def test_a_rotate_saves_the_new_password_and_keeps_the_old(
+    server: Server,
+    rotating_browser: Browser,
+    chrome_port: int,
+    approving: Approving,
+) -> None:
+    browser, site = rotating_browser, rotating_browser.site
+    url = browser.url("/change-password")
+    arguments = {"item": "E2E Rotate"}
+    is_error, asked = browser.fill(url, SESSION, "vault_rotate", arguments)
+    assert not is_error, asked
+    assert asked.startswith("pending: "), asked
+    assert site.posts == []
+    before = _vault_item(server, "E2E Rotate")
+    assert before is not None
+    assert before["login"]["password"] == ROTATE_PASSWORD
+
+    done = _approve_and_follow_up(browser, chrome_port, approving, url, asked)
+    assert done == (False, "rotated")
+
+    item = _vault_item(server, "E2E Rotate")
+    assert item is not None
+    password = item["login"]["password"]
+    assert password != ROTATE_PASSWORD
+    assert item["passwordHistory"][0]["password"] == ROTATE_PASSWORD
+    assert item["collectionIds"] == [server.collection]
+    assert [form for _, _, form in site.posts] == [
+        {"current": ROTATE_PASSWORD, "new": password, "confirm": password}
+    ]
+    assert site.password == password
+
+
+def test_a_rotate_the_site_does_not_take_says_how_to_recover(
+    server: Server,
+    rotating_browser: Browser,
+    chrome_port: int,
+    approving: Approving,
+) -> None:
+    browser, site = rotating_browser, rotating_browser.site
+    url = browser.url("/change-password-broken")
+    kept = site.password
+    arguments = {"item": "E2E Rotate Broken"}
+    is_error, asked = browser.fill(url, SESSION, "vault_rotate", arguments)
+    assert not is_error, asked
+
+    is_error, text = _approve_and_follow_up(browser, chrome_port, approving, url, asked)
+    assert is_error, text
+    assert "vault updated, site not changed" in text
+    assert "password history" in text
+
+    item = _vault_item(server, "E2E Rotate Broken")
+    assert item is not None
+    assert item["login"]["password"] != ROTATE_PASSWORD
+    assert item["login"]["password"] not in text
+    assert item["passwordHistory"][0]["password"] == ROTATE_PASSWORD
+    assert site.password == kept
+    assert site.posts == []
 
 
 def test_stale_copy_is_not_served_when_the_server_is_down(

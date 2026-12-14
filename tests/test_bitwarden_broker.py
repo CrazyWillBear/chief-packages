@@ -51,6 +51,9 @@ class FakeVault:
         self.secrets_asked: list[tuple[str, str | None]] = []
         self.counted: list[Any] = []
         self.read_only = False
+        self.save_error: Exception | None = None
+        self.events: list[str] = []  # shared with FakeWrite
+        self.passwords: list[str] = []  # every one it was given to save
 
     async def secret(self, name: str, field_name: str | None) -> Any:
         self.secrets_asked.append((name, field_name))
@@ -65,6 +68,29 @@ class FakeVault:
         self.counted.append(login)
         passkey = dataclasses.replace(login.passkey, counter=8)
         return dataclasses.replace(login, passkey=passkey)
+
+    def _save(self, password: str) -> None:
+        if self.save_error is not None:
+            raise self.save_error
+        self.events.append("save")
+        self.passwords.append(password)
+
+    async def create_login(
+        self, name: str, username: str, uri: str, password: str
+    ) -> Any:
+        self._save(password)
+        return dataclasses.replace(
+            LOGIN,
+            name=name,
+            username=username,
+            password=password,
+            uris=(bw_match.ItemUri(uri),),
+            item_id="id-new",
+        )
+
+    async def set_password(self, item_id: str, password: str) -> str:
+        self._save(password)
+        return "pw-SECRET"
 
     async def login(self, name: str) -> Any:
         self.calls += 1
@@ -128,6 +154,26 @@ class FakeSite:
         return self.url
 
 
+class FakeWrite:
+    def __init__(self, events: list[str]) -> None:
+        self.events = events
+        self.error: Exception | None = None
+        self.calls: list[tuple[str, Any, str | None]] = []
+        self.no_form: Exception | None = None
+        self.checked: list[tuple[str, Any, str]] = []
+
+    async def check(self, session: str, login: Any, mode: str) -> None:
+        self.checked.append((session, login, mode))
+        if self.no_form is not None:
+            raise self.no_form
+
+    async def __call__(self, session: str, login: Any, old: str | None) -> None:
+        self.events.append("write")
+        self.calls.append((session, login, old))
+        if self.error is not None:
+            raise self.error
+
+
 class Clock:
     def __init__(self) -> None:
         self.now = 1_800_000_000.0
@@ -160,10 +206,11 @@ def _serve(
     limit: Any = None,
     site: Any = None,
     approvals: Any = None,
+    write: Any = None,
 ) -> None:
     async def go() -> None:
         async with await bw_broker.serve(
-            path, uid, vault, fill, limit, site, approvals
+            path, uid, vault, fill, limit, site, approvals, write
         ):
             await scenario()
 
@@ -463,6 +510,8 @@ class Broker:
         self.clock = Clock()
         self.approvals = _approvals(self.directory, self.clock)
         self.vault, self.fill, self.site = FakeVault(), FakeFill(), FakeSite()
+        self.write: Any = FakeWrite(self.vault.events)
+        self.limit: Any = None
 
     def run(self, scenario: Callable[[], Awaitable[None]]) -> None:
         _serve(
@@ -471,9 +520,10 @@ class Broker:
             self.vault,
             scenario,
             self.fill,
-            None,
+            self.limit,
             self.site,
             self.approvals,
+            self.write,
         )
 
     async def ask(self, data: bytes) -> dict[str, Any]:
@@ -960,3 +1010,349 @@ def test_an_unsaved_count_leaves_the_password(broker: Broker) -> None:
     assert _approved_fill(broker, 5, "pw-SECRET")["status"] == "logged_in"
     [(_, login)] = broker.fill.calls
     assert (login.password, login.passkey) == ("pw-SECRET", None)
+
+
+CREATE = (
+    b'{"op":"vault_create_login","item":"New","username":"bob@example.com",'
+    b'"session":"s1"}\n'
+)
+ROTATE = b'{"op":"vault_rotate","item":"Example","session":"s1"}\n'
+
+
+async def _approved(
+    broker: Broker, data: bytes, choice: str = bw_approvals.ONCE
+) -> dict[str, Any]:
+    """Ask, approve, and follow up with ``vault_status``."""
+    reply = await broker.ask(data)
+    assert reply["status"] == "pending", reply
+    broker.approvals.approve(reply["id"], choice)
+    return await broker.ask(_status_of(reply["id"]))
+
+
+def test_a_create_without_approval_is_pending(broker: Broker) -> None:
+    async def scenario() -> None:
+        reply = await broker.ask(CREATE)
+        assert reply["status"] == "pending", reply
+        request = broker.approvals.get(reply["id"])
+        assert (request.action, request.item, request.site, request.username) == (
+            bw_approvals.CREATE,
+            "New",
+            "https://example.com",
+            "bob@example.com",
+        )
+        assert await broker.ask(_status_of(reply["id"])) == reply
+
+    broker.run(scenario)
+    assert broker.vault.events == []
+
+
+def test_an_approved_create_saves_and_then_fills(broker: Broker) -> None:
+    replies: list[dict[str, Any]] = []
+
+    async def scenario() -> None:
+        replies.append(await _approved(broker, CREATE))
+
+    broker.run(scenario)
+    assert replies == [{"ok": True, "status": "created"}]
+    assert broker.vault.events == ["save", "write"]
+    [(session, login, old)] = broker.write.calls
+    assert (session, old) == ("s1", None)
+    assert (login.name, login.username, login.approved_site) == (
+        "New",
+        "bob@example.com",
+        "https://example.com",
+    )
+    assert login.uris == (bw_match.ItemUri("https://example.com"),)
+    assert [login.password] == broker.vault.passwords
+    assert len(login.password) == 24
+    assert login.password not in json.dumps(replies)
+
+
+def test_an_always_create_covers_the_next_sign_up_on_that_site(
+    broker: Broker,
+) -> None:
+    async def scenario() -> None:
+        reply = await _approved(broker, CREATE, bw_approvals.ALWAYS)
+        assert reply["status"] == "created"
+        assert (await broker.ask(CREATE))["status"] == "created"
+        assert (await broker.ask(ROTATE))["status"] == "pending"
+        broker.site.url = "https://other.test/signup"
+        assert (await broker.ask(CREATE))["status"] == "pending"
+
+    broker.run(scenario)
+    assert len(broker.write.calls) == 2
+
+
+def test_a_create_with_a_taken_name_asks_nothing(broker: Broker) -> None:
+    async def scenario() -> None:
+        reply = await broker.ask(CREATE.replace(b'"New"', b'"Example"'))
+        assert reply == {"ok": False, "error": bw_broker.EXISTS.format(name="Example")}
+        assert "already exists" in reply["error"]
+
+    broker.run(scenario)
+    assert broker.audit() == [] and broker.vault.events == []
+
+
+def test_a_create_needs_a_web_page(broker: Broker) -> None:
+    broker.site.url = "about:blank"
+
+    async def scenario() -> None:
+        assert await broker.ask(CREATE) == {
+            "ok": False,
+            "error": "error: this tab is not on a web page",
+        }
+
+    broker.run(scenario)
+    assert broker.audit() == []
+
+
+def test_a_create_that_cannot_be_saved_touches_no_form(broker: Broker) -> None:
+    broker.vault.save_error = bw_vault.VaultUnavailable("bw create failed (exit 1)")
+
+    async def scenario() -> None:
+        assert await _approved(broker, CREATE) == {
+            "ok": False,
+            "error": bw_broker.CREATE_SAVE_FAILED.format(item="New"),
+        }
+
+    broker.run(scenario)
+    assert broker.write.calls == []
+
+
+@pytest.mark.parametrize(
+    "error,reason",
+    [
+        (bw_fill.FillError("x"), "x"),
+        (TimeoutError(), "it timed out"),
+        (RuntimeError("pw-SECRET"), "it failed"),
+    ],
+)
+def test_a_sign_up_that_fails_says_the_login_is_saved(
+    broker: Broker,
+    caplog: pytest.LogCaptureFixture,
+    error: Exception,
+    reason: str,
+) -> None:
+    broker.write.error = error
+
+    async def scenario() -> None:
+        assert await _approved(broker, CREATE) == {
+            "ok": False,
+            "error": bw_broker.CREATE_SITE_FAILED.format(
+                item="New", site="https://example.com", reason=reason
+            ),
+        }
+
+    broker.run(scenario)
+    assert "pw-SECRET" not in caplog.text
+
+
+def test_a_create_does_not_follow_the_tab_to_another_site(broker: Broker) -> None:
+    async def scenario() -> None:
+        request_id = (await broker.ask(CREATE))["id"]
+        broker.approvals.approve(request_id, bw_approvals.ONCE)
+        broker.site.url = "https://other.test/signup"
+        assert await broker.ask(_status_of(request_id)) == {
+            "ok": False,
+            "error": "error: this tab is on https://other.test, but the sign-up was "
+            "approved for https://example.com; ask again",
+        }
+
+    broker.run(scenario)
+    assert broker.vault.events == []
+
+
+def test_an_approved_rotate_saves_and_then_changes_the_site(broker: Broker) -> None:
+    async def scenario() -> None:
+        reply = await broker.ask(ROTATE)
+        assert reply["status"] == "pending", reply
+        assert broker.vault.events == []
+        broker.approvals.approve(reply["id"], bw_approvals.ONCE)
+        done = await broker.ask(_status_of(reply["id"]))
+        assert done == {"ok": True, "status": "rotated"}
+
+    broker.run(scenario)
+    assert broker.vault.events == ["save", "write"]
+    [(session, login, old)] = broker.write.calls
+    assert (session, old) == ("s1", "pw-SECRET")
+    assert [login.password] == broker.vault.passwords
+    assert len(login.password) == 24
+    assert login.approved_site == "https://example.com"
+
+
+def test_a_rotate_whose_site_change_fails_says_how_to_recover(broker: Broker) -> None:
+    broker.write.error = bw_fill.FillError("x")
+
+    async def scenario() -> None:
+        assert await _approved(broker, ROTATE) == {
+            "ok": False,
+            "error": bw_broker.ROTATE_SITE_FAILED.format(
+                item="Example", site="https://example.com", reason="x"
+            ),
+        }
+
+    broker.run(scenario)
+    assert broker.vault.events == ["save", "write"]
+
+
+def test_a_rotate_that_cannot_be_saved_leaves_the_site_alone(broker: Broker) -> None:
+    broker.vault.save_error = bw_vault.VaultUnavailable("bw edit failed (exit 1)")
+
+    async def scenario() -> None:
+        assert await _approved(broker, ROTATE) == {
+            "ok": False,
+            "error": bw_broker.ROTATE_SAVE_FAILED.format(item="Example"),
+        }
+
+    broker.run(scenario)
+    assert broker.write.calls == []
+
+
+def test_a_fill_always_does_not_cover_a_rotate(broker: Broker) -> None:
+    async def scenario() -> None:
+        reply = await _approved(broker, FILL, bw_approvals.ALWAYS)
+        assert reply["status"] == "logged_in"
+        assert (await broker.ask(ROTATE))["status"] == "pending"
+        assert broker.vault.events == []
+        reply = await _approved(broker, ROTATE, bw_approvals.ALWAYS)
+        assert reply["status"] == "rotated"
+        assert (await broker.ask(ROTATE))["status"] == "rotated"
+
+    broker.run(scenario)
+    assert len(broker.write.calls) == 2
+
+
+def test_a_rotate_is_audited_without_secrets(
+    broker: Broker, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def scenario() -> None:
+        await _approved(broker, ROTATE)
+
+    with caplog.at_level(logging.DEBUG):
+        broker.run(scenario)
+    assert [(line["event"], line["approval"]) for line in broker.audit()] == [
+        ("requested", None),
+        ("approved", "once"),
+        ("rotate", "once"),
+    ]
+    text = (broker.directory / "audit.jsonl").read_text()
+    for secret in ("pw-SECRET", *broker.vault.passwords):
+        assert secret not in text
+        assert secret not in caplog.text
+
+
+def test_writes_count_against_the_rate_limit(broker: Broker) -> None:
+    broker.limit = bw_broker.FillLimit(2)
+
+    async def scenario() -> None:
+        assert (await broker.ask(CREATE))["ok"]
+        assert (await broker.ask(ROTATE))["ok"]
+        for data in (CREATE, ROTATE):
+            reply = await broker.ask(data)
+            assert reply["error"] == bw_broker.RATE_LIMITED.format(n=2)
+
+    broker.run(scenario)
+
+
+def test_no_writing_without_a_writer(broker: Broker) -> None:
+    broker.write = None
+
+    async def scenario() -> None:
+        for data in (CREATE, ROTATE):
+            reply = await broker.ask(data)
+            assert reply == {"ok": False, "error": bw_broker.NO_WRITE}
+
+    broker.run(scenario)
+    assert broker.vault.calls == 0
+
+
+@pytest.mark.parametrize(
+    "data,mode", [(CREATE, "signup"), (ROTATE, "change")], ids=["create", "rotate"]
+)
+def test_a_page_without_the_form_leaves_the_vault_alone(
+    broker: Broker, data: bytes, mode: str
+) -> None:
+    broker.write.no_form = bw_fill.FillError("no form here")
+
+    async def scenario() -> None:
+        reply = await _approved(broker, data, bw_approvals.ALWAYS)
+        assert reply == {"ok": False, "error": "error: no form here"}
+        assert await broker.ask(data) == reply  # under "always", any number of times
+
+    broker.run(scenario)
+    assert broker.vault.events == [] and broker.write.calls == []
+    assert [checked for _, _, checked in broker.write.checked] == [mode, mode]
+    assert not broker.approvals.unfinished("id-1")
+
+
+def test_after_a_failed_rotate_no_standing_or_older_approval_rotates_again(
+    broker: Broker,
+) -> None:
+    async def scenario() -> None:
+        older = (await broker.ask(ROTATE))["id"]
+        broker.approvals.approve(older, bw_approvals.ONCE)
+        broker.write.error = bw_fill.FillError("x")
+        reply = await _approved(broker, ROTATE, bw_approvals.ALWAYS)
+        assert "vault updated, site not changed" in reply["error"]
+        assert "until the owner approves" in reply["error"]
+        assert await broker.ask(_status_of(older)) == {
+            "ok": False,
+            "error": f"error: {bw_approvals.UNKNOWN}",
+        }
+        for _ in range(3):
+            reply = await broker.ask(ROTATE)
+            assert reply["status"] == "pending", reply
+            assert broker.approvals.get(reply["id"]).action == bw_approvals.RETRY
+
+    broker.run(scenario)
+    assert broker.vault.events == ["save", "write"]
+
+
+def test_an_approved_retry_that_works_unblocks_the_item(broker: Broker) -> None:
+    async def scenario() -> None:
+        broker.write.error = bw_fill.FillError("x")
+        assert not (await _approved(broker, ROTATE, bw_approvals.ALWAYS))["ok"]
+        assert not (await _approved(broker, ROTATE))["ok"]  # the retry fails too
+        broker.write.error = None
+        assert (await _approved(broker, ROTATE))["status"] == "rotated"
+        assert (await broker.ask(ROTATE))["status"] == "rotated"  # "always" again
+
+    broker.run(scenario)
+
+
+@pytest.mark.parametrize(
+    "error,blocked",
+    [
+        (bw_vault.VaultUnavailable("bw get failed (exit 1)"), False),
+        (bw_vault.EditUnconfirmed("bw edit failed (exit 1)"), True),
+        (RuntimeError("pw-SECRET"), True),
+    ],
+    ids=["nothing-sent", "edit-unconfirmed", "unknown"],
+)
+def test_a_save_that_may_have_happened_blocks_the_next_rotate(
+    broker: Broker, error: Exception, blocked: bool
+) -> None:
+    broker.vault.save_error = error
+
+    async def scenario() -> None:
+        reply = await _approved(broker, ROTATE)
+        assert reply["ok"] is False
+        said = "until the owner approves" in reply["error"]
+        assert said == isinstance(error, bw_vault.EditUnconfirmed)
+
+    broker.run(scenario)
+    assert broker.approvals.unfinished("id-1") == blocked
+
+
+def test_a_rotate_leaves_the_items_passkey_out(broker: Broker) -> None:
+    passkey = bw_passkey.SitePasskey("cred", "other.example", "", 5, "key-SECRET")
+    broker.vault.found = dataclasses.replace(LOGIN, passkey=passkey)
+
+    async def scenario() -> None:
+        assert (await _approved(broker, ROTATE))["status"] == "rotated"
+
+    broker.run(scenario)
+    [(_, checked, _)] = broker.write.checked
+    [(_, login, _)] = broker.write.calls
+    assert checked.passkey is None and login.passkey is None
+    assert broker.vault.counted == []

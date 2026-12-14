@@ -36,6 +36,27 @@ def _login_form(next_page: str = "", extra: str = "") -> str:
     )
 
 
+_SIGNUP = (
+    '<form method="post" action="/signup">'
+    '<input type="text" name="username" autocomplete="username">'
+    '<input type="password" name="password" autocomplete="new-password">'
+    '<input type="password" name="confirm" autocomplete="new-password">'
+    '<button type="submit">Create account</button></form>'
+)
+
+
+def _change_form(extra: str = "", marked: bool = True) -> str:
+    def box(name: str, kind: str) -> str:
+        hint = f' autocomplete="{kind}-password"' if marked else ""
+        return f'<input type="password" name="{name}"{hint}>'
+
+    return (
+        f'<form method="post" action="/change-password" {extra}>'
+        f"{box('current', 'current')}{box('new', 'new')}{box('confirm', 'new')}"
+        '<button type="submit">Change password</button></form>'
+    )
+
+
 def _username_form(action: str) -> str:
     return (
         f'<form method="post" action="{action}" novalidate>'
@@ -160,7 +181,23 @@ class Site:
                 body = parse_qs(raw.decode())
                 form = {name: values[0] for name, values in body.items()}
                 site.posts.append((self.path, self.headers.get("Host", ""), form))
-                if self.path == "/two-step/user":
+                if self.path == "/signup":
+                    if form.get("password") and form["password"] == form.get("confirm"):
+                        self._go("/home")
+                    else:
+                        self._page(_SIGNUP)
+                elif self.path == "/change-password":
+                    new = form.get("new")
+                    if (
+                        form.get("current") == site.password
+                        and new
+                        and new == form.get("confirm")
+                    ):
+                        site.password = new
+                        self._go("/home")
+                    else:
+                        self._page(_change_form())
+                elif self.path == "/two-step/user":
                     self._go("/two-step/password")
                 elif self.path == "/redirect-step/user":
                     self._go(f"http://localhost:{site.port}/two-step/password")
@@ -204,6 +241,12 @@ class Site:
             "/passkey-help": _login_form()
             + '<a href="/nothing">What is a passkey?</a>',
             "/nothing": "<p>Nothing to log in to</p>",
+            "/signup": _SIGNUP,
+            "/change-password": _change_form(),
+            "/change-password-plain": _change_form(marked=False),
+            "/change-password-broken": _change_form(
+                extra='onsubmit="event.preventDefault()"'
+            ),
         }
 
     def close(self) -> None:

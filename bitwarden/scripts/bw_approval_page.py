@@ -19,11 +19,14 @@ from typing import Any
 
 from bw_approvals import (
     ALWAYS,
+    CREATE,
     FILL,
     LOCKED,
     ONCE,
     PASSKEY,
     PIN,
+    RETRY,
+    ROTATE,
     RUN,
     ApprovalError,
     Approvals,
@@ -64,6 +67,21 @@ HEADERS = {
 ACTIONS = {
     FILL: "log in: fill username and password and submit",
     RUN: "run a command with the secret in an environment variable",
+    CREATE: (
+        "sign up: save a new login with a generated password to the shared "
+        "collection, then fill the sign-up form and submit"
+    ),
+    ROTATE: (
+        "change password: save a new generated password to the vault (the old one "
+        "stays in its history), then fill the change-password form and submit"
+    ),
+    RETRY: (
+        "change password AGAIN: the last change did not finish, so the password in "
+        "Bitwarden may not be the site's. Approve only once it logs in to the site "
+        "(if it does not, first put the old one from its password history back). A "
+        "new generated password is then saved and filled into the change-password "
+        "form"
+    ),
 }
 
 SCRIPT = r"""
@@ -219,6 +237,8 @@ def build_app(approvals: Approvals, mode: str = PASSKEY) -> Starlette:
             ("Chat session", found.session),
             ("Action", ACTIONS.get(found.action, found.action)),
         ]
+        if found.username:
+            shown.append(("Username", found.username))
         rows = "".join(
             f"<p><b>{label}:</b> <span style='white-space:pre-wrap'>"
             f"{escape(value)}</span></p>"
@@ -232,10 +252,13 @@ def build_app(approvals: Approvals, mode: str = PASSKEY) -> Starlette:
             entry = (
                 "<p>Approved with a PIN, which is weaker than a passkey.</p>"
             ) + PIN_INPUT
+        choices = [(ONCE, "Once"), (ALWAYS, always)]
+        if found.action == RETRY:
+            del choices[1]
         buttons = "".join(
             f"<button onclick=\"act(() => {send}('{choice}'), 'Approved.')\">"
             f"{label}</button>"
-            for choice, label in ((ONCE, "Once"), (ALWAYS, always))
+            for choice, label in choices
         )
         return _html(title, rows + note + entry + buttons)
 
@@ -380,6 +403,7 @@ def build_app(approvals: Approvals, mode: str = PASSKEY) -> Starlette:
 
         rows = "".join(
             f"<p><b>{escape(e['item'])}</b> {where(e)}<br>"
+            f"{escape(ACTIONS.get(e['action'], e['action']))}<br>"
             f"approved {when(e['approved'])}, last used {when(e['last_used'])}<br>"
             f'<button data-item="{escape(e["item_id"])}" '
             "onclick=\"act(() => bwRevoke(this), 'Revoked.')\">Revoke</button></p>"

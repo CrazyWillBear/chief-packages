@@ -1,9 +1,9 @@
 # bitwarden
 
-Not installable yet. This is the broker with `vault_list`, `vault_fill_login` and
-`vault_run_with_secret` (#27, #28, #29, #30, #31), each fill or run approved with the owner's
-passkey or, without HTTPS, a PIN, and site passkey logins (#33); install lands in #34. Do not
-install.
+Not installable yet. This is the broker with `vault_list`, `vault_fill_login`,
+`vault_run_with_secret`, `vault_create_login` and `vault_rotate` (#27, #28, #29, #30, #31,
+#32), each fill, run, new login or password change approved with the owner's passkey or,
+without HTTPS, a PIN, and site passkey logins (#33); install lands in #34. Do not install.
 
 ## vault_run_with_secret
 
@@ -28,6 +28,20 @@ a hostile chief.
 
 `data/public_suffix_list.dat` is the Public Suffix List (MPL-2.0), copied verbatim from
 https://publicsuffix.org/list/public_suffix_list.dat on 2026-12-14; URI matching reads it.
+
+## New logins and password changes
+
+The broker saves new logins into one shared collection: pass its id as `--collection`.
+Without it `vault_create_login` is refused. The Bitwarden account the broker logs in as
+needs "can edit" on that collection, for new logins and for password changes.
+
+The vault is written before the site, but only once the tab is seen to have the sign-up or
+change-password form. A password change keeps the old password in the item's password
+history, so a site that did not take the new one can be fixed by hand.
+
+That history holds only 5 passwords. So when a password change does not finish, the broker
+will not change that item again, "always" or not, until the owner approves another try.
+The approval page says so. Approve only once the password in Bitwarden logs in to the site.
 
 ## Approvals without HTTPS: PIN (weaker)
 

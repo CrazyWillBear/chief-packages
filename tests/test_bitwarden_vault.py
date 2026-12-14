@@ -56,9 +56,15 @@ class FakeBw:
         self.fail: set[str] = set()
         self.items = [LOGIN_ITEM, CARD_ITEM]
         self.calls: list[tuple[list[str], dict[str, str]]] = []
+        self.stdins: list[bytes | None] = []
+        self.collections = [{"id": "col-1", "organizationId": "org-1"}]
+        self.keep_history = True
 
-    async def __call__(self, args: list[str], env: dict[str, str]) -> str:
+    async def __call__(
+        self, args: list[str], env: dict[str, str], stdin: bytes | None = None
+    ) -> str:
         self.calls.append((args, env))
+        self.stdins.append(stdin)
         command = args[1]
         if command in self.fail:
             raise bw_vault.VaultUnavailable(f"bw {command} failed (exit 1)")
@@ -70,8 +76,29 @@ class FakeBw:
             self.status = "unlocked"
             return SESSION + "\n"
         if command == "list":
-            return json.dumps(self.items)
+            kinds = {"items": self.items, "collections": self.collections}
+            return json.dumps(kinds[args[2]])
+        if command == "get":
+            return json.dumps(next(i for i in self.items if i.get("id") == args[3]))
+        if command == "edit":
+            item = self._decode(stdin)
+            old = next(i for i in self.items if i.get("id") == args[3])
+            if self.keep_history:
+                previous = {"password": old["login"]["password"]}
+                item["passwordHistory"] = [previous, *item.get("passwordHistory", [])]
+            self.items = [item if i is old else i for i in self.items]
+            return json.dumps(item)
+        if command == "create":
+            item = {**self._decode(stdin), "id": "new-id"}
+            self.items = [*self.items, item]
+            return json.dumps(item)
         return ""
+
+    @staticmethod
+    def _decode(stdin: bytes | None) -> dict[str, Any]:
+        assert stdin is not None
+        item: dict[str, Any] = json.loads(base64.b64decode(stdin))
+        return item
 
     def commands(self) -> list[str]:
         return [args[1] for args, _ in self.calls]
@@ -389,9 +416,9 @@ class EditingBw(FakeBw):
         self.edits: list[Any] = []
 
     async def __call__(
-        self, args: list[str], env: dict[str, str], stdin: str | None = None
+        self, args: list[str], env: dict[str, str], stdin: bytes | None = None
     ) -> str:
-        out = await super().__call__(args, env)
+        out = await super().__call__(args, env, stdin)
         if args[1] == "get":
             return json.dumps(self.item)
         if args[1] == "edit":
@@ -440,4 +467,137 @@ def test_a_passkey_that_was_replaced_is_not_counted(tmp_path: Path) -> None:
 def test_run_bw_passes_stdin() -> None:
     script = "import sys; print(sys.stdin.read())"
     argv = [sys.executable, "-c", script]
-    assert asyncio.run(bw_vault.run_bw(argv, {}, "typed")) == "typed\n"
+    assert asyncio.run(bw_vault.run_bw(argv, {}, b"typed")) == "typed\n"
+
+
+def _writing_vault(bw: FakeBw, tmp_path: Path) -> bw_vault.BwVault:
+    return bw_vault.BwVault(
+        "bw", tmp_path, "u", CREDS, 300, runner=bw, collection="col-1"
+    )
+
+
+def _no_secret_in_argv(bw: FakeBw, *more: str) -> None:
+    for args, env in bw.calls:
+        assert not any(s in arg for arg in args for s in (*SECRETS, *more))
+        assert not any(s in value for value in env.values() for s in more)
+
+
+def test_set_password_saves_on_stdin_and_reads_back_both(tmp_path: Path) -> None:
+    bw = FakeBw()
+    bw.items = [{**LOGIN_ITEM, "id": "id-1"}]
+    vault = _writing_vault(bw, tmp_path)
+    old = asyncio.run(vault.set_password("id-1", "new-SECRET"))
+    assert old == "pw-SECRET"
+    assert bw.commands()[-3:] == ["get", "edit", "get"]
+    [saved] = bw.items
+    assert saved["login"]["password"] == "new-SECRET"
+    assert saved["passwordHistory"][0]["password"] == "pw-SECRET"
+    assert saved["notes"] == "notes-SECRET"  # nothing else is lost
+    [sent] = [s for s in bw.stdins if s is not None]
+    assert b"new-SECRET" in base64.b64decode(sent)
+    _no_secret_in_argv(bw, "new-SECRET", "pw-SECRET", sent.decode())
+
+
+def test_set_password_refuses_an_edit_that_lost_the_old_one(tmp_path: Path) -> None:
+    bw = FakeBw()
+    bw.items = [{**LOGIN_ITEM, "id": "id-1", "passwordHistory": []}]
+    bw.keep_history = False
+    with pytest.raises(bw_vault.EditUnconfirmed, match="did not keep"):
+        asyncio.run(_writing_vault(bw, tmp_path).set_password("id-1", "new-SECRET"))
+
+
+@pytest.mark.parametrize("fails", ["get", "edit"])
+def test_set_password_says_whether_the_edit_was_sent(
+    tmp_path: Path, fails: str
+) -> None:
+    bw = FakeBw()
+    bw.items = [{**LOGIN_ITEM, "id": "id-1"}]
+
+    async def failing(
+        args: list[str], env: dict[str, str], stdin: bytes | None = None
+    ) -> str:
+        if args[1] == fails:
+            raise bw_vault.VaultUnavailable(f"bw {fails} failed (exit 1)")
+        return await bw(args, env, stdin)
+
+    vault = _writing_vault(bw, tmp_path)
+    vault._runner = failing
+    with pytest.raises(bw_vault.VaultUnavailable) as caught:
+        asyncio.run(vault.set_password("id-1", "new-SECRET"))
+    assert isinstance(caught.value, bw_vault.EditUnconfirmed) == (fails == "edit")
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        {**CARD_ITEM, "id": "id-1"},
+        {"type": 1, "id": "id-1", "login": {}},
+        {**_passkey_item(_fido2()), "id": "id-1"},
+    ],
+    ids=["not-a-login", "no-password", "only-a-passkey"],
+)
+def test_set_password_refuses_what_has_no_password(
+    tmp_path: Path, item: dict[str, Any]
+) -> None:
+    bw = FakeBw()
+    bw.items = [item]
+    with pytest.raises(bw_vault.ItemProblem):
+        asyncio.run(_writing_vault(bw, tmp_path).set_password("id-1", "new-SECRET"))
+    assert "edit" not in bw.commands()
+
+
+def test_create_login_saves_into_the_collection_on_stdin(tmp_path: Path) -> None:
+    bw = FakeBw()
+    vault = _writing_vault(bw, tmp_path)
+    login = asyncio.run(
+        vault.create_login("New", "bob", "https://new.test", "new-SECRET")
+    )
+    assert (login.name, login.username, login.password, login.item_id) == (
+        "New",
+        "bob",
+        "new-SECRET",
+        "new-id",
+    )
+    assert login.uris == (bw_match.ItemUri("https://new.test"),)
+    saved = bw.items[-1]
+    assert saved["organizationId"] == "org-1"
+    assert saved["collectionIds"] == ["col-1"]
+    [sent] = [s for s in bw.stdins if s is not None]
+    _no_secret_in_argv(bw, "new-SECRET", sent.decode())
+
+
+@pytest.mark.parametrize(
+    "name,collection,message",
+    [
+        ("Example", "col-1", "already exists"),
+        ("New", "col-2", "collection"),
+        ("New", None, "collection"),
+    ],
+    ids=["taken", "unknown-collection", "no-collection"],
+)
+def test_create_login_refuses(
+    tmp_path: Path, name: str, collection: str | None, message: str
+) -> None:
+    bw = FakeBw()
+    vault = bw_vault.BwVault(
+        "bw", tmp_path, "u", CREDS, 300, runner=bw, collection=collection
+    )
+    with pytest.raises(bw_vault.ItemProblem, match=message):
+        asyncio.run(vault.create_login(name, "bob", "https://new.test", "p"))
+    assert "create" not in bw.commands()
+
+
+def test_generated_passwords() -> None:
+    first, second = bw_vault.generate_password(), bw_vault.generate_password()
+    assert first != second
+    for password in (first, second):
+        assert len(password) == 24
+        for kind in (str.islower, str.isupper, str.isdigit):
+            assert any(map(kind, password))
+        assert any(c in bw_vault.PASSWORD_SYMBOLS for c in password)
+
+
+def test_run_bw_sends_stdin() -> None:
+    argv = [sys.executable, "-c", "import sys; print(sys.stdin.read())"]
+    out = asyncio.run(bw_vault.run_bw(argv, {}, stdin=b"abc"))
+    assert out.strip() == "abc"

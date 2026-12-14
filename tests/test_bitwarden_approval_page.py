@@ -566,3 +566,40 @@ def test_a_run_grant_is_listed_as_for_commands(
     )
     assert reply.status_code == 200
     assert not approvals.standing("id-1", bw_approvals.RUN)
+
+
+@pytest.mark.parametrize(
+    "action,username,shown",
+    [
+        (bw_approvals.CREATE, "bob@example.com", ("sign up", "bob@example.com")),
+        (bw_approvals.ROTATE, None, ("change password",)),
+    ],
+)
+def test_the_page_says_what_is_being_approved(
+    approval_dir: Path,
+    action: str,
+    username: str | None,
+    shown: tuple[str, ...],
+) -> None:
+    approvals = bw_approvals.Approvals(approval_dir, "https://box.example.ts.net")
+    request_id = approvals.request(
+        "id-1", "Example", "https://example.com", "s1", action, username=username
+    )
+    page = TestClient(bw_approval_page.build_app(approvals))
+    text = page.get(f"/approve/{request_id}").text
+    for expected in shown:
+        assert expected in text
+    assert ("Username" in text) == (username is not None)
+
+
+def test_a_retry_after_a_failed_change_is_warned_about_and_once_only(
+    approval_dir: Path,
+) -> None:
+    approvals = bw_approvals.Approvals(approval_dir, "https://box.example.ts.net")
+    request_id = approvals.request(
+        "id-1", "Example", "https://example.com", "s1", bw_approvals.RETRY
+    )
+    page = TestClient(bw_approval_page.build_app(approvals))
+    text = page.get(f"/approve/{request_id}").text
+    assert "did not finish" in text and "logs in to the site" in text
+    assert ">Once<" in text and "Always" not in text

@@ -4,9 +4,9 @@
 It makes no decisions: each tool call is one request to the broker's socket
 (``BW_BROKER_SOCKET``), and the broker decides what comes back. It holds a secret
 only when the broker answers an approved run: it runs the command as chief and
-returns the scrubbed output (``bw_run``). A fill, a run and their status also
-name the calling chief session (the ``chief/thread`` request meta). stdout belongs
-to the MCP protocol.
+returns the scrubbed output (``bw_run``). A fill, a run, a new login, a password
+change and their status also name the calling chief session (the ``chief/thread``
+request meta). stdout belongs to the MCP protocol.
 """
 
 from __future__ import annotations
@@ -57,13 +57,66 @@ VAULT_FILL_LOGIN_TOOL = types.Tool(
         "required": ["item"],
     },
 )
+_APPROVAL = (
+    "Unless the owner has chosen 'always' for this it returns pending first, with "
+    "a link: send the owner that link, and once they approve call vault_status "
+    "with the id. Never returns a password. "
+)
+_HALF_DONE = (
+    "An error starting with 'vault updated, site not changed' must be passed on "
+    "to the owner, with its recovery steps."
+)
+VAULT_CREATE_LOGIN_TOOL = types.Tool(
+    name="vault_create_login",
+    description=(
+        "Sign up on the page open in this session's browser tab. The broker makes "
+        "a new password, saves a login for this site to the shared collection, "
+        "then fills the sign-up form and submits. Returns created, or an error. "
+        + _APPROVAL
+    ),
+    inputSchema={
+        "type": "object",
+        "properties": {
+            "item": {
+                "type": "string",
+                "description": "a name for the new item, not yet in vault_list",
+            },
+            "username": {
+                "type": "string",
+                "description": "the username or email address to sign up with",
+            },
+        },
+        "required": ["item", "username"],
+    },
+)
+VAULT_ROTATE_TOOL = types.Tool(
+    name="vault_rotate",
+    description=(
+        "Change a shared login's password on the change-password page open in this "
+        "session's browser tab. The broker makes a new password, saves it to the "
+        "vault first (the old one stays in the item's password history), then "
+        "fills the form and submits. Returns rotated, or an error. After a change "
+        "that did not finish, the owner must approve the next one, even under "
+        "'always'. " + _APPROVAL + _HALF_DONE
+    ),
+    inputSchema={
+        "type": "object",
+        "properties": {
+            "item": {
+                "type": "string",
+                "description": "the item name as vault_list shows it",
+            }
+        },
+        "required": ["item"],
+    },
+)
 VAULT_STATUS_TOOL = types.Tool(
     name="vault_status",
     description=(
-        "Follow up a pending vault_fill_login or vault_run_with_secret. Once the "
-        "owner has approved, this fills the login into this session's current tab, "
-        "or runs the approved command, and returns what that tool would. An "
-        "approval can be used once."
+        "Follow up a pending vault_fill_login, vault_run_with_secret, "
+        "vault_create_login or vault_rotate. Once the owner has approved, this does "
+        "it in this session's current tab, or runs the approved command, and "
+        "returns what that tool would. An approval can be used once. " + _HALF_DONE
     ),
     inputSchema={
         "type": "object",
@@ -104,8 +157,10 @@ VAULT_RUN_WITH_SECRET_TOOL = types.Tool(
     },
 )
 # tool -> the arguments it passes on, beside the calling session
-SESSION_TOOLS = {
+SESSION_TOOLS: dict[str, tuple[str, ...]] = {
     VAULT_FILL_LOGIN_TOOL.name: ("item",),
+    VAULT_CREATE_LOGIN_TOOL.name: ("item", "username"),
+    VAULT_ROTATE_TOOL.name: ("item",),
     VAULT_STATUS_TOOL.name: ("id",),
     VAULT_RUN_WITH_SECRET_TOOL.name: ("item", "var", "command"),
 }
@@ -169,6 +224,8 @@ def build_server(socket_path: str | None) -> Server[Any, Any]:
     tools = [
         VAULT_LIST_TOOL,
         VAULT_FILL_LOGIN_TOOL,
+        VAULT_CREATE_LOGIN_TOOL,
+        VAULT_ROTATE_TOOL,
         VAULT_STATUS_TOOL,
         VAULT_RUN_WITH_SECRET_TOOL,
     ]
