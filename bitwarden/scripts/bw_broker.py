@@ -3,8 +3,10 @@
 
 It runs as its own user and answers one request per connection on a unix
 socket. The kernel says who is calling; anyone but ``--allowed-uid`` is refused
-before a byte of their request is read. A fill needs the owner's passkey approval
-(``bw_approvals``), given on the page served on ``127.0.0.1:--approval-port``.
+before a byte of their request is read. A fill needs the owner's approval
+(``bw_approvals``), given on the page served on
+``--approval-host:--approval-port``: with a passkey, or with a PIN when
+``--approval-url`` is plain LAN http.
 Fills drive Chrome with playwright's CDP client, so ``playwright/scripts`` must
 be importable, with ``httpx`` and ``websockets``; the page needs ``starlette``,
 ``uvicorn`` and ``webauthn``.
@@ -24,7 +26,6 @@ from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Protocol
-from urllib.parse import urlsplit
 
 import bw_approval_page
 import bw_fill
@@ -32,7 +33,13 @@ import cdp_client
 import httpx
 import tab_lookup
 import uvicorn
-from bw_approvals import ALWAYS, ApprovalError, Approvals
+from bw_approvals import (
+    ALWAYS,
+    PASSKEY,
+    ApprovalError,
+    Approvals,
+    approval_mode,
+)
 from bw_match import origin
 from bw_peer import peer_uid
 from bw_protocol import MAX_REQUEST_BYTES, BadRequest, encode, read_request
@@ -315,6 +322,8 @@ async def _run(
     site: Site | None,
     approvals: Approvals | None,
     approval_port: int,
+    approval_host: str,
+    mode: str,
 ) -> None:
     server = await serve(socket_path, allowed_uid, vault, fill, limit, site, approvals)
     async with server:
@@ -322,8 +331,8 @@ async def _run(
         if approvals is not None:
             page = uvicorn.Server(
                 uvicorn.Config(
-                    bw_approval_page.build_app(approvals),
-                    host="127.0.0.1",
+                    bw_approval_page.build_app(approvals, mode),
+                    host=approval_host,
                     port=approval_port,
                     access_log=False,  # its paths hold enrolment tokens
                     log_config=None,
@@ -357,13 +366,17 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--approvals", type=Path, default=None)  # a 0700 directory
     parser.add_argument("--approval-url", default=None)  # as the phone reaches it
     parser.add_argument("--approval-port", type=int, default=APPROVAL_PORT)
+    parser.add_argument("--approval-host", default="127.0.0.1")  # the LAN for a PIN
     args = parser.parse_args(argv)
     if args.tab_socket and not (args.approvals and args.approval_url):
         parser.error("--tab-socket needs --approvals and --approval-url")
+    mode = PASSKEY
     if args.approval_url:
-        url = urlsplit(args.approval_url)
-        if url.hostname != "localhost" and not (url.scheme == "https" and url.hostname):
-            parser.error("--approval-url must be an https:// URL")
+        try:
+            directory = args.approvals or Path("/nonexistent")
+            mode = approval_mode(args.approval_url, directory)
+        except ValueError as exc:
+            parser.error(str(exc))
     logging.basicConfig(stream=sys.stderr, level=logging.INFO)
 
     vault = BwVault(
@@ -394,6 +407,8 @@ def main(argv: list[str]) -> int:
             site,
             approvals,
             args.approval_port,
+            args.approval_host,
+            mode,
         )
     )
     return 0
