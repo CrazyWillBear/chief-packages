@@ -1,9 +1,10 @@
 """The whole slice against a real Vaultwarden and the real ``bw``:
-MCP client -> relay -> broker process -> ``bw`` -> server (over HTTPS).
+MCP client -> relay -> broker process -> ``bw`` -> server (over HTTPS), and for
+fills -> tab lookup -> a headless Chrome tab on a local site.
 
-Needs docker and ``bw`` (``npm i -g @bitwarden/cli``). Without them the tests
-skip; with ``BITWARDEN_E2E_REQUIRED=1`` they fail instead. The tests run in file
-order, and the last one stops the server.
+Needs docker, ``bw`` (``npm i -g @bitwarden/cli``) and Google Chrome. Without
+them the tests skip; with ``BITWARDEN_E2E_REQUIRED=1`` they fail instead. The
+tests run in file order, and the last one stops the server.
 """
 
 from __future__ import annotations
@@ -23,9 +24,12 @@ from pathlib import Path
 from typing import Any
 
 import bitwarden_seed
+import bitwarden_site
 import bw_relay
+import cdp_client
 import httpx
 import pytest
+import tab_lookup
 from conftest import repo_root
 from mcp import types
 from mcp.shared.memory import create_connected_server_and_client_session
@@ -35,11 +39,15 @@ pytestmark = pytest.mark.timeout(300)
 IMAGE = "vaultwarden/server:1.37.5"
 EMAIL = "e2e@example.com"
 PASSWORD = "e2e-master-password-SECRET"
-SECRETS = ("pw-SECRET-e2e", "notes-SECRET-e2e", "field-SECRET-e2e")
-ITEMS = [
+SITE_PASSWORD = "pw-SECRET-site"
+SECRETS = ("pw-SECRET-e2e", "notes-SECRET-e2e", "field-SECRET-e2e", SITE_PASSWORD)
+SITE_URI = "http://127.0.0.1/"
+LOGIN_URIS = ["https://example.com", "https://login.example.com"]
+ITEMS = [  # in reverse name order
+    {"name": "E2E Site", "sites": [SITE_URI], "username": "alice"},
     {
         "name": "E2E Login",
-        "sites": ["https://example.com", "https://login.example.com"],
+        "sites": LOGIN_URIS,
         "username": "alice",
     },
     {"name": "E2E Bare", "sites": [], "username": "bare"},
@@ -53,7 +61,16 @@ SEED = [
         "login": {
             "username": "alice",
             "password": "pw-SECRET-e2e",
-            "uris": [{"uri": uri} for uri in ITEMS[0]["sites"]],
+            "uris": [{"uri": uri} for uri in LOGIN_URIS],
+        },
+    },
+    {
+        "type": 1,
+        "name": "E2E Site",
+        "login": {
+            "username": "alice",
+            "password": SITE_PASSWORD,
+            "uris": [{"uri": SITE_URI}],
         },
     },
     {"type": 1, "name": "E2E Bare", "login": {"username": "bare"}},
@@ -159,7 +176,9 @@ def server(workdir: Path) -> Iterator[Server]:
         _docker("rm", "-f", "-v", container)
 
 
-def _broker(server: Server, workdir: Path, name: str, uid: int) -> Iterator[str]:
+def _broker(
+    server: Server, workdir: Path, name: str, uid: int, *extra: str
+) -> Iterator[str]:
     """A real broker process; yields its socket path."""
     path = workdir / f"{name}.sock"
     log = workdir / f"{name}.log"
@@ -184,6 +203,7 @@ def _broker(server: Server, workdir: Path, name: str, uid: int) -> Iterator[str]
                 "2",
                 "--ca-cert",
                 str(server.cert),
+                *extra,
             ],
             stderr=out,
             # The broker imports playwright's CDP client and tab lookup.
@@ -211,6 +231,77 @@ def broker(server: Server, workdir: Path) -> Iterator[str]:
 @pytest.fixture
 def strangers_broker(server: Server, workdir: Path) -> Iterator[str]:
     yield from _broker(server, workdir, "theirs", os.getuid() + 1)
+
+
+@pytest.fixture(scope="module")
+def site() -> Iterator[bitwarden_site.Site]:
+    site = bitwarden_site.Site(SITE_PASSWORD)
+    yield site
+    site.close()
+
+
+@pytest.fixture(scope="module")
+def chrome_port() -> Iterator[int]:
+    with bitwarden_site.chrome() as port:
+        yield port
+
+
+@pytest.fixture(scope="module")
+def fill_broker(server: Server, workdir: Path, chrome_port: int) -> Iterator[str]:
+    tabs = ("--tab-socket", str(workdir / "tabs.sock"))
+    cdp = ("--cdp-port", str(chrome_port))
+    yield from _broker(server, workdir, "fill", os.getuid(), *tabs, *cdp)
+
+
+@dataclass
+class Browser:
+    """What a fill needs: the broker, the session's browser and the site."""
+
+    broker: str
+    tabs: Path
+    port: int
+    site: bitwarden_site.Site
+
+    def url(self, page: str, host: str = "127.0.0.1") -> str:
+        return f"http://{host}:{self.site.port}{page}"
+
+    def fill(self, url: str, meta: dict[str, Any] | None) -> tuple[bool, str]:
+        """Open ``url`` in session s1's tab and call ``vault_fill_login``."""
+
+        async def go() -> types.CallToolResult:
+            target = await cdp_client.create_tab(self.port, url)
+            listener = await tab_lookup.serve(self.tabs, {"s1": target}.get)
+            try:
+                relay = bw_relay.build_server(self.broker)
+                async with create_connected_server_and_client_session(relay) as client:
+                    return await client.call_tool(
+                        "vault_fill_login", {"item": "E2E Site"}, meta=meta
+                    )
+            finally:
+                await listener.close()
+                await cdp_client.close_tab(self.port, target)
+
+        result = asyncio.run(go())
+        block = result.content[0]
+        assert isinstance(block, types.TextContent)
+        assert not any(secret in block.text for secret in (*SECRETS, PASSWORD))
+        return bool(result.isError), block.text
+
+    def posted_passwords(self) -> list[str]:
+        return [
+            path for path, _, form in self.site.posts if SITE_PASSWORD in form.values()
+        ]
+
+
+@pytest.fixture
+def browser(
+    fill_broker: str, workdir: Path, chrome_port: int, site: bitwarden_site.Site
+) -> Browser:
+    site.posts.clear()
+    return Browser(fill_broker, workdir / "tabs.sock", chrome_port, site)
+
+
+SESSION = {"chief/thread": "s1"}
 
 
 def _vault_list(socket_path: str) -> tuple[bool, str]:
@@ -257,6 +348,31 @@ def test_bad_requests_are_rejected(broker: str, data: bytes) -> None:
     reply = _raw(broker, data)
     assert reply["ok"] is False
     assert reply["error"].startswith("error: bad request: ")
+
+
+@pytest.mark.parametrize(
+    "page,status",
+    [("/login", "logged_in"), ("/two-step", "logged_in"), ("/mfa", "needs_code")],
+)
+def test_a_shared_login_is_filled_into_the_sessions_tab(
+    browser: Browser, page: str, status: str
+) -> None:
+    assert browser.fill(browser.url(page), SESSION) == (False, status)
+    assert browser.posted_passwords() == ["/session"]
+
+
+def test_a_fill_on_another_site_is_refused(browser: Browser) -> None:
+    is_error, text = browser.fill(browser.url("/login", "localhost"), SESSION)
+    assert is_error, text
+    assert "not one of the item's sites" in text
+    assert browser.site.posts == []
+
+
+def test_a_fill_without_a_session_is_refused(browser: Browser) -> None:
+    is_error, text = browser.fill(browser.url("/login"), None)
+    assert is_error, text
+    assert "session" in text
+    assert browser.site.posts == []
 
 
 def test_stale_copy_is_not_served_when_the_server_is_down(
