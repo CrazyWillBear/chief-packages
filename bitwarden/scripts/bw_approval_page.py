@@ -19,10 +19,13 @@ from typing import Any
 
 from bw_approvals import (
     ALWAYS,
+    CREATE,
+    FILL,
     LOCKED,
     ONCE,
     PASSKEY,
     PIN,
+    ROTATE,
     ApprovalError,
     Approvals,
     Passkey,
@@ -59,7 +62,17 @@ HEADERS = {
     "X-Frame-Options": "DENY",
     "Content-Security-Policy": "frame-ancestors 'none'",
 }
-ACTIONS = {"fill_login": "log in: fill username and password and submit"}
+ACTIONS = {
+    FILL: "log in: fill username and password and submit",
+    CREATE: (
+        "sign up: save a new login with a generated password to the shared "
+        "collection, then fill the sign-up form and submit"
+    ),
+    ROTATE: (
+        "change password: save a new generated password to the vault (the old one "
+        "stays in its history), then fill the change-password form and submit"
+    ),
+}
 
 SCRIPT = r"""
 const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)))
@@ -191,14 +204,16 @@ def build_app(approvals: Approvals, mode: str = PASSKEY) -> Starlette:
         found = approvals.get(request.path_params["id"])
         if found is None or found.state != "pending":
             return _gone("This request was already answered or has expired.")
+        shown = [
+            ("Item", found.item),
+            ("Site", found.site),
+            ("Chat session", found.session),
+            ("Action", ACTIONS.get(found.action, found.action)),
+        ]
+        if found.username:
+            shown.append(("Username", found.username))
         rows = "".join(
-            f"<p><b>{label}:</b> {escape(value)}</p>"
-            for label, value in (
-                ("Item", found.item),
-                ("Site", found.site),
-                ("Chat session", found.session),
-                ("Action", ACTIONS.get(found.action, found.action)),
-            )
+            f"<p><b>{label}:</b> {escape(value)}</p>" for label, value in shown
         )
         send, entry = "bwApprove", ""
         if mode == PIN:
@@ -351,6 +366,7 @@ def build_app(approvals: Approvals, mode: str = PASSKEY) -> Starlette:
 
         rows = "".join(
             f"<p><b>{escape(e['item'])}</b> on {escape(e['site'])}<br>"
+            f"{escape(ACTIONS.get(e['action'], e['action']))}<br>"
             f"approved {when(e['approved'])}, last used {when(e['last_used'])}<br>"
             f'<button data-item="{escape(e["item_id"])}" '
             "onclick=\"act(() => bwRevoke(this), 'Revoked.')\">Revoke</button></p>"

@@ -509,3 +509,27 @@ def test_wrong_pins_on_the_standing_list_lock_it(
     assert pin_approvals.standing("id-1")
     page = pin_client.get("/approvals").text
     assert bw_approvals.LOCKED in page and "<button" not in page
+
+
+@pytest.mark.parametrize(
+    "action,username,shown",
+    [
+        (bw_approvals.CREATE, "bob@example.com", ("sign up", "bob@example.com")),
+        (bw_approvals.ROTATE, None, ("change password",)),
+    ],
+)
+def test_the_page_says_what_is_being_approved(
+    approval_dir: Path,
+    action: str,
+    username: str | None,
+    shown: tuple[str, ...],
+) -> None:
+    approvals = bw_approvals.Approvals(approval_dir, "https://box.example.ts.net")
+    request_id = approvals.request(
+        "id-1", "Example", "https://example.com", "s1", action, username=username
+    )
+    page = TestClient(bw_approval_page.build_app(approvals))
+    text = page.get(f"/approve/{request_id}").text
+    for expected in shown:
+        assert expected in text
+    assert ("Username" in text) == (username is not None)
