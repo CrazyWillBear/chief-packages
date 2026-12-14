@@ -186,6 +186,8 @@ def _broker(server: Server, workdir: Path, name: str, uid: int) -> Iterator[str]
                 str(server.cert),
             ],
             stderr=out,
+            # The broker imports playwright's CDP client and tab lookup.
+            env={**os.environ, "PYTHONPATH": str(repo_root() / "playwright/scripts")},
         )
         try:
             deadline = time.monotonic() + 15
