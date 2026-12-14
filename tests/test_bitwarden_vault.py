@@ -11,7 +11,9 @@ from typing import Any
 
 import bw_match
 import bw_vault
+import passkey_spike
 import pytest
+from cryptography.hazmat.primitives.asymmetric import ec
 
 CREDS = bw_vault.Credentials("user.ID-SECRET", "CLIENT-SECRET", "MASTER-SECRET")
 SESSION = "SESSION-SECRET"
@@ -220,6 +222,45 @@ def test_a_login_without_a_password_is_refused(password: str | None) -> None:
     item = {**LOGIN_ITEM, "login": {"username": "a", "password": password}}
     with pytest.raises(bw_vault.ItemProblem, match="has no password"):
         bw_vault.login_from_item(item)
+
+
+def _fido2() -> dict[str, str]:
+    key = ec.generate_private_key(ec.SECP256R1())
+    made: dict[str, str] = passkey_spike.bw_fido2_credential(
+        key, "localhost", b"alice", "alice"
+    )
+    return made
+
+
+def _passkey_item(*fido2: dict[str, str], password: str | None = None) -> Any:
+    login = {"username": "a", "password": password, "fido2Credentials": list(fido2)}
+    return {**LOGIN_ITEM, "login": login}
+
+
+def test_a_login_with_only_a_passkey_is_usable() -> None:
+    fido2 = _fido2()
+    login = bw_vault.login_from_item(_passkey_item(fido2))
+    assert login.passkey.rp_id == "localhost"
+    assert login.password == ""
+    assert fido2["keyValue"] not in repr(login)
+
+
+def test_a_login_keeps_its_password_and_passkey() -> None:
+    login = bw_vault.login_from_item(_passkey_item(_fido2(), password="pw-SECRET"))
+    assert login.password == "pw-SECRET"
+    assert login.passkey.rp_id == "localhost"
+
+
+def test_a_login_with_several_passkeys_is_refused() -> None:
+    with pytest.raises(bw_vault.ItemProblem, match="several passkeys"):
+        bw_vault.login_from_item(_passkey_item(_fido2(), _fido2()))
+
+
+def test_an_unusable_passkey_is_refused_without_quoting_it() -> None:
+    fido2 = {**_fido2(), "keyCurve": "P-384"}
+    with pytest.raises(bw_vault.ItemProblem, match="passkey") as caught:
+        bw_vault.login_from_item(_passkey_item(fido2, password="pw-SECRET"))
+    assert fido2["keyValue"] not in str(caught.value)
 
 
 def test_unreadable_bw_output_is_unavailable(tmp_path: Path) -> None:

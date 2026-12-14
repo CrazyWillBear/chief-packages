@@ -2,8 +2,8 @@
 
 Secrets travel to ``bw`` only in its environment, never in argv (``ps`` shows
 argv to other users), and nothing ``bw`` prints is ever logged or raised.
-Only :func:`summarize`'s allowlisted fields are listed; a password leaves this
-module only inside a :class:`Login`, for the broker's own fill.
+Only :func:`summarize`'s allowlisted fields are listed; a password or a passkey
+leaves this module only inside a :class:`Login`, for the broker's own fill.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from bw_match import ItemUri
+from bw_passkey import SitePasskey, site_passkey
 
 BW_TIMEOUT_SECONDS = 60
 LOGIN_TYPE = 1
@@ -39,6 +40,7 @@ class Login:
     uris: tuple[ItemUri, ...]
     item_id: str = ""  # what an approval is tied to: a name can be reused
     approved_site: str = ""  # origin the owner approved; the only top page to fill
+    passkey: SitePasskey | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -84,7 +86,14 @@ def summarize(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def login_from_item(item: dict[str, Any]) -> Login:
     name = str(item.get("name"))
     login = item.get("login") or {}
-    if not login.get("password"):
+    fido2 = login.get("fido2Credentials") or []
+    if len(fido2) > 1:
+        raise ItemProblem(f"the login {name!r} holds several passkeys; keep one")
+    try:
+        passkey = site_passkey(fido2[0]) if fido2 else None
+    except ValueError:
+        raise ItemProblem(f"the passkey in {name!r} is not one chief can use") from None
+    if not login.get("password") and passkey is None:
         raise ItemProblem(f"the login {name!r} has no password")
     uris = tuple(
         ItemUri(u["uri"], u.get("match"))
@@ -94,9 +103,10 @@ def login_from_item(item: dict[str, Any]) -> Login:
     return Login(
         name,
         login.get("username") or None,
-        login["password"],
+        login.get("password") or "",
         uris,
         str(item.get("id") or ""),
+        passkey=passkey,
     )
 
 
