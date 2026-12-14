@@ -430,6 +430,40 @@ def test_a_fill_waits_for_the_owners_passkey(
     assert not any(secret in audit for secret in (*SECRETS, PASSWORD))
 
 
+def test_run_with_secret_waits_for_approval_then_scrubs(
+    browser: Browser, chrome_port: int, approving: Approving
+) -> None:
+    url = browser.url("/login")
+    ran = "exit code: 0\nstdout:\n[redacted]\n\nstderr:\n"
+
+    def call(tool: str, arguments: dict[str, str]) -> tuple[bool, str]:
+        return browser.fill(url, SESSION, tool, arguments)
+
+    wanted = {"item": "E2E Login", "var": "TOKEN", "command": 'echo "$TOKEN"'}
+    is_error, text = call("vault_run_with_secret", wanted)
+    assert not is_error, text
+    assert text.startswith("pending: "), text
+    link = text.partition("approve at ")[2].partition(",")[0]
+    request_id = text.rpartition(" ")[2]
+
+    _owner_approves_always(chrome_port, approving, link)
+    assert call("vault_status", {"id": request_id}) == (False, ran)
+    # The standing approval: the hidden field runs at once.
+    assert call("vault_run_with_secret", {**wanted, "field": "pin"}) == (False, ran)
+    is_error, text = call("vault_run_with_secret", {**wanted, "field": "nope"})
+    assert is_error and "no hidden field" in text, text
+
+    approvals = bw_approvals.Approvals(approving.directory, approving.url)
+    granted = [
+        entry["action"]
+        for entry in approvals.list_standing()
+        if entry["item"] == "E2E Login"
+    ]
+    assert granted == [bw_approvals.RUN]  # running commands, not filling
+    audit = (approving.directory / "audit.jsonl").read_text()
+    assert not any(secret in audit for secret in (*SECRETS, PASSWORD))
+
+
 @pytest.mark.parametrize(
     "page,status",
     [("/login", "logged_in"), ("/two-step", "logged_in"), ("/mfa", "needs_code")],

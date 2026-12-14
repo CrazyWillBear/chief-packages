@@ -35,6 +35,13 @@ LOGIN = bw_vault.Login(
 
 
 class FakeVault:
+    def __init__(self) -> None:
+        self.secrets_asked: list[tuple[str, str | None]] = []
+
+    async def secret(self, name: str, field_name: str | None) -> Any:
+        self.secrets_asked.append((name, field_name))
+        return bw_vault.Secret(name, "id-1", "pw-SECRET")
+
     async def list_items(self) -> list[dict[str, Any]]:
         return ITEMS
 
@@ -91,7 +98,12 @@ def test_the_tools() -> None:
         async with create_connected_server_and_client_session(server) as client:
             return [t.name for t in (await client.list_tools()).tools]
 
-    assert asyncio.run(go()) == ["vault_list", "vault_fill_login", "vault_status"]
+    assert asyncio.run(go()) == [
+        "vault_list",
+        "vault_fill_login",
+        "vault_status",
+        "vault_run_with_secret",
+    ]
 
 
 def test_vault_list_round_trips(socket_path: str) -> None:
@@ -157,10 +169,16 @@ def _tool(
     meta: dict[str, Any] | None,
     name: str = "vault_fill_login",
     arguments: dict[str, Any] | None = None,
+    vault: FakeVault | None = None,
 ) -> types.CallToolResult:
     async def go() -> types.CallToolResult:
         broker = await bw_broker.serve(
-            path, os.getuid(), FakeVault(), fill, site=_site, approvals=approvals
+            path,
+            os.getuid(),
+            vault or FakeVault(),
+            fill,
+            site=_site,
+            approvals=approvals,
         )
         try:
             server = bw_relay.build_server(path)
@@ -206,7 +224,9 @@ def test_a_pending_fill_says_where_to_approve_it(
 
 
 @pytest.mark.parametrize("meta", [None, {"chief/thread": ""}])
-@pytest.mark.parametrize("name", ["vault_fill_login", "vault_status"])
+@pytest.mark.parametrize(
+    "name", ["vault_fill_login", "vault_status", "vault_run_with_secret"]
+)
 def test_a_call_without_a_session_is_refused(
     socket_path: str, approvals: Any, meta: dict[str, Any] | None, name: str
 ) -> None:
@@ -216,3 +236,65 @@ def test_a_call_without_a_session_is_refused(
     assert result.isError
     assert "session" in _text(result)
     assert fill.calls == []
+
+
+RUN_ARGUMENTS = {"item": "Example", "var": "X", "command": 'echo "$X"'}
+RAN = "exit code: 0\nstdout:\n[redacted]\n\nstderr:\n"
+
+
+def _run_tool(
+    path: str,
+    approvals: Any,
+    arguments: dict[str, Any],
+    vault: FakeVault | None = None,
+    name: str = "vault_run_with_secret",
+) -> types.CallToolResult:
+    meta = {"chief/thread": "s1"}
+    return _tool(path, FakeFill(), approvals, meta, name, arguments, vault)
+
+
+def test_an_unapproved_run_is_pending_then_runs_on_status(
+    socket_path: str, approvals: Any, capfd: pytest.CaptureFixture[str]
+) -> None:
+    result = _run_tool(socket_path, approvals, RUN_ARGUMENTS)
+    assert not result.isError, _text(result)
+    request_id = _text(result).rpartition(" ")[2]
+    assert _text(result) == bw_relay.PENDING.format(
+        link=approvals.link(request_id), id=request_id
+    )
+
+    approvals.approve(request_id, bw_approvals.ONCE)
+    arguments = {"id": request_id}
+    done = _run_tool(socket_path, approvals, arguments, name="vault_status")
+    assert (done.isError, _text(done)) == (False, RAN)
+    assert "SECRET" not in capfd.readouterr().err
+
+
+@pytest.mark.parametrize("field", [None, "", "pin"])
+def test_a_granted_run_returns_scrubbed_output(
+    socket_path: str,
+    approvals: Any,
+    capfd: pytest.CaptureFixture[str],
+    field: str | None,
+) -> None:
+    request_id = approvals.request("id-1", "Example", "", "s1", action=bw_approvals.RUN)
+    approvals.approve(request_id, bw_approvals.ALWAYS)
+    vault = FakeVault()
+    arguments = dict(RUN_ARGUMENTS)
+    if field is not None:
+        arguments["field"] = field
+    result = _run_tool(socket_path, approvals, arguments, vault)
+    assert (result.isError, _text(result)) == (False, RAN)
+    assert vault.secrets_asked == [("Example", field or None)]
+    assert "SECRET" not in capfd.readouterr().err
+
+
+def test_a_command_that_cannot_start_is_an_error(
+    socket_path: str, approvals: Any
+) -> None:
+    request_id = approvals.request("id-1", "Example", "", "s1", action=bw_approvals.RUN)
+    approvals.approve(request_id, bw_approvals.ALWAYS)
+    arguments = {**RUN_ARGUMENTS, "command": "echo \0"}
+    result = _run_tool(socket_path, approvals, arguments)
+    assert result.isError
+    assert _text(result) == "error: the command could not start"

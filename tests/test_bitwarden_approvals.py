@@ -277,7 +277,9 @@ def test_revoking_a_run_grant_leaves_the_fill_grant(
     approvals: bw_approvals.Approvals,
 ) -> None:
     def run_request() -> str:
-        return approvals.request("id-1", "Example", "", "s1", action=bw_approvals.RUN)
+        return str(
+            approvals.request("id-1", "Example", "", "s1", action=bw_approvals.RUN)
+        )
 
     fill = _request(approvals)
     approvals.approve(fill, bw_approvals.ALWAYS)
