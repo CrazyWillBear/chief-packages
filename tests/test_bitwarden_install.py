@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import copy
+import json
 import os
 import plistlib
+import re
 import shlex
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -336,7 +339,6 @@ def test_layout_command_prints_lines_a_shell_can_eval() -> None:
     values = dict(line.split("=", 1) for line in done.stdout.splitlines())
     assert values["BASE"] == "/usr/local/chief-bitwarden"
     assert values["BROKER_SOCKET"] == "/usr/local/chief-bitwarden/sock/broker.sock"
-    assert values["BW_CLI_PIN"] == "2026.11.2"
     assert values["BROKER_USER"] == "_bwbroker"
     assert values["ACCESS_GROUP"] == "_bwaccess"
 
@@ -363,3 +365,63 @@ def test_credentials_are_never_read_without_a_terminal(tmp_path: Path) -> None:
     assert done.returncode == 2
     assert "terminal" in done.stderr
     assert not target.exists()
+
+
+def _locked_tree(names: list[str]) -> dict[str, dict[str, Any]]:
+    """``uv.lock``'s packages for ``names`` and everything they depend on."""
+    lock = tomllib.loads((repo_root() / "uv.lock").read_text())
+    packages = {package["name"]: package for package in lock["package"]}
+    tree: dict[str, dict[str, Any]] = {}
+    todo = list(names)
+    while todo:
+        name = todo.pop()
+        if name not in tree:
+            tree[name] = packages[name]
+            todo += [dep["name"] for dep in tree[name].get("dependencies", [])]
+    return tree
+
+
+def test_broker_requirements_pin_the_whole_tree_with_hashes() -> None:
+    text = (repo_root() / "bitwarden" / "broker-requirements.txt").read_text()
+    lines = text.replace("\\\n", " ").splitlines()
+    pinned = {}
+    for line in lines:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        match = re.match(r"([A-Za-z0-9_.-]+)==([^ ;]+)", line)
+        assert match, f"not pinned: {line}"
+        hashes = set(re.findall(r"--hash=(sha256:[0-9a-f]{64})", line))
+        pinned[match[1].lower()] = (match[2], hashes)
+
+    tree = _locked_tree(["httpx", "websockets", "starlette", "uvicorn", "webauthn"])
+    assert set(pinned) == set(tree)
+    for name, (pin, hashes) in pinned.items():
+        package = tree[name]
+        files = [*package.get("wheels", []), package["sdist"]]
+        assert pin == package["version"], name
+        # PyPI also has builds for older Pythons, which uv.lock leaves out.
+        assert {f["hash"] for f in files} <= hashes, name
+
+
+def test_the_bw_cli_tree_is_locked_with_integrity_hashes() -> None:
+    directory = repo_root() / "bitwarden" / "bw-cli"
+    manifest = json.loads((directory / "package.json").read_text())
+    pin = manifest["dependencies"]["@bitwarden/cli"]
+    assert re.fullmatch(r"\d+\.\d+\.\d+", pin)  # exact, not a range
+    packages = json.loads((directory / "package-lock.json").read_text())["packages"]
+    assert packages.pop("")["dependencies"] == manifest["dependencies"]
+    assert packages["node_modules/@bitwarden/cli"]["version"] == pin
+    for name, package in packages.items():
+        assert package["resolved"].startswith("https://registry.npmjs.org/"), name
+        assert package["integrity"].startswith("sha512-"), name
+
+
+def test_the_root_install_takes_only_what_the_locks_hash() -> None:
+    script = (repo_root() / "bitwarden" / "root_install.sh").read_text()
+    script = script.replace("\\\n", " ")
+    (pip,) = [line for line in script.splitlines() if '/pip" install' in line]
+    assert "--require-hashes" in pip
+    # An sdist would fetch its build tools unhashed, and run them as root.
+    assert "--only-binary :all:" in pip
+    (npm,) = [line for line in script.splitlines() if line.startswith("npm ")]
+    assert npm.startswith("npm ci ") and "--ignore-scripts" in npm

@@ -39,7 +39,6 @@ TOOLS = (
     "vault_run_with_secret",
 )
 SCREEN_PATTERN = f"mcp_{SERVER_NAME}_*"
-BW_CLI_PIN = "2026.11.2"
 MAIN_VAULT_ITEMS = 10  # this many personal logins looks like the owner's own vault
 LAUNCHD_LABEL = "com.chief.bitwarden-broker"
 SYSTEMD_UNIT = "chief-bitwarden.service"
@@ -483,7 +482,6 @@ def main(argv: list[str]) -> int:
             **{k.upper(): v for k, v in layout(args.platform).as_dict().items()},
             "BROKER_USER": BROKER_USER,
             "ACCESS_GROUP": ACCESS_GROUP,
-            "BW_CLI_PIN": BW_CLI_PIN,
             "LAUNCHD_LABEL": LAUNCHD_LABEL,
             "SYSTEMD_UNIT": SYSTEMD_UNIT,
         }

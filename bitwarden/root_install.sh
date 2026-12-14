@@ -180,10 +180,13 @@ if [ -n "$ca_cert" ]; then
   ca_args=(--ca-cert "$BASE/lib/ca.pem")
 fi
 
-# 10. Its dependencies.
+# 10. Its dependencies, which will run beside the master password: the whole of
+# both trees is locked by hash, and nothing in them runs while root installs it.
 python3 -m venv "$VENV"
-"$VENV/bin/pip" install --no-cache-dir -r "$here/broker-requirements.txt"
-npm install --prefix "$BW" --no-audit --no-fund "@bitwarden/cli@$BW_CLI_PIN"
+"$VENV/bin/pip" install --no-cache-dir --require-hashes --only-binary :all: \
+  -r "$here/broker-requirements.txt"
+install -m 0644 "$here/bw-cli/package.json" "$here/bw-cli/package-lock.json" "$BW/"
+npm ci --prefix "$BW" --ignore-scripts --no-audit --no-fund
 
 # 11. The credentials, where only the broker reads them.
 install -o "$BROKER_USER" -g "$BROKER_USER" -m 0600 "$tmp/credentials.json" \
