@@ -1,8 +1,10 @@
 """Whether a login's URIs allow filling it on a page.
 
-Bitwarden's matching rules, stricter in two places: an ``http:`` page needs a
-URI that itself says ``http://``, and the public suffix list's private entries
-count as suffixes. Anything unclear does not match.
+Bitwarden's matching rules, stricter in three places: an ``http:`` page needs a
+URI that itself says ``http://``, the public suffix list's private entries count
+as suffixes, and STARTS_WITH also needs the URI's host and port (a raw prefix of
+``https://bank.com`` would take in ``https://bank.com.evil.net``). Anything
+unclear does not match.
 """
 
 from __future__ import annotations
@@ -144,7 +146,7 @@ def uri_allows(item: ItemUri, url: str, suffixes: SuffixList | None = None) -> b
     if item.match == HOST:
         return (host, port) == wanted[1:]
     if item.match == STARTS_WITH:
-        return url.startswith(item.uri)
+        return (host, port) == wanted[1:] and url.startswith(item.uri)
     if item.match == EXACT:
         return url == item.uri
     return False  # REGEX, NEVER, and whatever comes next

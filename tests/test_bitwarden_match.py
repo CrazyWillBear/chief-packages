@@ -61,6 +61,26 @@ def test_starts_with_and_exact() -> None:
     assert not _allows(uri, uri + "?next=1", EXACT)
 
 
+@pytest.mark.parametrize(
+    "uri,url",
+    [
+        ("https://bank.com", "https://bank.com.evil.net/"),
+        ("https://bank.com", "https://bank.community/"),
+        ("https://bank.co", "https://bank.com/"),
+        ("https://bank.com:8", "https://bank.com:8443/"),
+        ("https://bank.com", "https://bank.com:8443/"),
+    ],
+)
+def test_starts_with_stays_on_the_uris_host_and_port(uri: str, url: str) -> None:
+    assert url.startswith(uri)
+    assert not _allows(uri, url, STARTS_WITH)
+
+
+def test_starts_with_a_bare_origin_allows_its_paths() -> None:
+    assert _allows("https://bank.com", "https://bank.com/login", STARTS_WITH)
+    assert _allows("https://bank.com", "https://bank.com/", STARTS_WITH)
+
+
 @pytest.mark.parametrize("match", [REGEX, NEVER, 6, -1])
 def test_regex_never_and_unknown_are_refused(match: int) -> None:
     assert not _allows("https://example.com", "https://example.com", match)
