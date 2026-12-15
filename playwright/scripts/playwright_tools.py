@@ -203,7 +203,13 @@ def wire(config: dict[str, Any], root: Path, host: Host) -> dict[str, Any]:
     out = copy.deepcopy(config)
     # `or {}`, not setdefault: a bare `mcp_servers:` / `gate:` key is None.
     servers = out["mcp_servers"] = out.get("mcp_servers") or {}
+    old_env = (servers.get(MCP_SERVER_NAME) or {}).get("env") or {}
     servers[MCP_SERVER_NAME] = server_entry(root, host)
+    # A tab socket another package (bitwarden) moved and opened to its group
+    # stays where it is: a reinstall would cut that package off.
+    if old_env.get("TAB_SOCKET_GROUP") and old_env.get("TAB_SOCKET"):
+        for key in ("TAB_SOCKET", "TAB_SOCKET_GROUP"):
+            servers[MCP_SERVER_NAME]["env"][key] = old_env[key]
     servers.pop(OLD_LOGIN_SERVER, None)
     gate = out["gate"] = out.get("gate") or {}
     current = [t for t in gate.get("approved") or [] if t != OLD_LOGIN_LINK_TOOL]

@@ -22,7 +22,8 @@ and the cookies stay in chief's profile. Depends on `screening`.
 - The host answers "which tab is this chief session's?" on the Unix socket
   `data/playwright/tabs.sock`, which only chief's user can reach unless
   `TAB_SOCKET_GROUP` names a group that may too. It is for the bitwarden
-  broker, not a tool chief can call.
+  broker, not a tool chief can call; a reinstall keeps the socket bitwarden
+  moved.
 - Login links are single-use, 15-minute, tailnet-only. They do not ask for the
   web password (owner-approved posture). Mounting them on the tailnet changes
   the machine's `tailscale serve` config (adds `/browser`).

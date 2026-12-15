@@ -60,9 +60,6 @@ The owner approves each use with a passkey or, without HTTPS, a PIN.
    `bash data/packages/bitwarden/install.sh` from its repo root, then `restart`.
 5. Verify: `mcp_bitwarden_vault_list` returns the shared items.
 
-Run `install.sh` again after any reinstall of playwright: it moves the browser host's tab
-socket to where the broker can reach it, and playwright's install moves it back.
-
 If the root script stops partway, run `root_uninstall.sh --chief-user <user>` from the
 same clone, then install again.
 

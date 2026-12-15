@@ -7,7 +7,6 @@
 # Run it from your repo root, after chief's service has restarted so it is in
 # the broker's access group, then `restart`. It copies from its own dir, so it
 # works wherever the package is cloned; destination paths are repo-root-relative.
-# Run it again after any reinstall of playwright, which resets the tab socket.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

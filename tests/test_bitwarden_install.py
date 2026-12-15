@@ -315,6 +315,22 @@ def test_wire_needs_playwright() -> None:
         _wire({})
 
 
+def test_a_playwright_reinstall_keeps_the_moved_tab_socket() -> None:
+    import playwright_tools
+
+    host = playwright_tools.Host(Path("/n/bin"), Path("/repo/.venv/bin/python"), "b")
+    installed = playwright_tools.wire({}, Path("/repo"), host)
+    wired = _wire(installed)
+    again = playwright_tools.wire(wired, Path("/repo"), host)
+    env = again["mcp_servers"]["playwright"]["env"]
+    assert env["TAB_SOCKET"] == "/opt/chief-bitwarden/tabs/tabs.sock"
+    assert env["TAB_SOCKET_GROUP"] == "_bwaccess"
+    assert again["mcp_servers"]["bitwarden"] == wired["mcp_servers"]["bitwarden"]
+    # and bitwarden's uninstall still puts it back
+    env = bw_install.unwire(again, Path("/repo"))["mcp_servers"]["playwright"]["env"]
+    assert env == installed["mcp_servers"]["playwright"]["env"]
+
+
 def test_unwire_undoes_wire() -> None:
     config = {**_config(), "typesafe": {"screen_tools": ["web_*"]}}
     out = bw_install.unwire(_wire(config), Path("/repo"))
