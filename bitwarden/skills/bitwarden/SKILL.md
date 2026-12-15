@@ -5,6 +5,10 @@ description: Use the logins the owner shares from Bitwarden through the mcp_bitw
 
 # bitwarden — shared logins you never see
 
+> **Not ready to install.** Approvals are moving from the broker's own page to
+> chief's approval gate in #44, which needs chief's #355. Do not install this
+> package until #44 lands.
+
 A broker, running as its own user, holds the vault. You ask it to use a login;
 it never hands you a password, a passkey or a note. Don't look for them: the
 broker's files are not yours to read.

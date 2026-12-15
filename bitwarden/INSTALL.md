@@ -1,5 +1,9 @@
 # bitwarden
 
+> **Not ready to install.** Approvals are moving from the broker's own page to
+> chief's approval gate in #44, which needs chief's #355. Do not install this
+> package until #44 lands.
+
 Logins the owner shares from Bitwarden, used by chief without ever seeing them. A broker
 running as its own user (`_bwbroker`) holds chief's vault credentials, fills logins into
 chief's browser tab, runs approved commands with a secret, and creates and rotates logins.
