@@ -23,7 +23,11 @@ from mcp import types
 from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 
-TIMEOUT_SECONDS = 180  # longer than the broker's own waits on ``bw`` and a fill
+# Outlasts the broker's slowest answer: a password change whose 15 ``bw`` calls
+# and 3 browser steps each run to their timeout, about 18 minutes, so its recovery
+# message still reaches chief. ponytail: time spent queued behind another
+# request's ``bw`` calls is not counted; raise this if that ever bites.
+TIMEOUT_SECONDS = 1200
 
 VAULT_LIST_TOOL = types.Tool(
     name="vault_list",

@@ -1356,3 +1356,58 @@ def test_a_rotate_leaves_the_items_passkey_out(broker: Broker) -> None:
     [(_, login, _)] = broker.write.calls
     assert checked.passkey is None and login.passkey is None
     assert broker.vault.counted == []
+
+
+def test_the_relay_outlasts_the_slowest_password_change(
+    socket_path: str, tmp_path: Path
+) -> None:
+    """The relay is still waiting when a password change that ran every ``bw``
+    call and browser step to its timeout says how to recover."""
+    import bw_protocol
+    import bw_relay
+    from test_bitwarden_vault import CREDS, LOGIN_ITEM, FakeBw
+
+    bw = FakeBw()
+    bw.items = [{**LOGIN_ITEM, "id": "id-1"}]
+    ran: list[str] = []
+
+    async def longest_way(
+        args: list[str], env: dict[str, str], stdin: bytes | None = None
+    ) -> str:
+        ran.append(args[1])
+        if args[1] == "status":  # logged out again each time
+            bw.status = "unauthenticated"
+        if args[1:3] == ["list", "items"] and ran.count("list") % 2:
+            return "[]"  # not shared until another sync
+        return await bw(args, env, stdin)
+
+    vault = bw_vault.BwVault("bw", tmp_path, "u", CREDS, 300, runner=longest_way)
+    approvals = _approvals(tmp_path / "approvals")
+    site, write = FakeSite(), FakeWrite([])
+    write.error = bw_fill.FillError("x")
+    steps: list[int] = []
+
+    async def scenario() -> None:
+        reply = await asyncio.to_thread(_ask, socket_path, ROTATE)
+        approvals.approve(reply["id"], bw_approvals.ONCE)
+        before = len(ran), len(site.calls) + len(write.checked) + len(write.calls)
+        done = await asyncio.to_thread(_ask, socket_path, _status_of(reply["id"]))
+        assert done["error"].startswith("error: vault updated, site not changed")
+        after = len(ran), len(site.calls) + len(write.checked) + len(write.calls)
+        steps.extend(a - b for a, b in zip(after, before, strict=True))
+
+    async def go() -> None:
+        async with await bw_broker.serve(
+            socket_path, os.getuid(), vault, FakeFill(), None, site, approvals, write
+        ):
+            await scenario()
+
+    asyncio.run(go())
+    bw_calls, browser_steps = steps
+    slowest = (
+        bw_protocol.READ_TIMEOUT_SECONDS
+        + bw_calls * bw_vault.BW_TIMEOUT_SECONDS
+        + browser_steps * bw_broker.FILL_TIMEOUT_SECONDS
+    )
+    assert (bw_calls, browser_steps) == (15, 3)
+    assert bw_relay.TIMEOUT_SECONDS > slowest
