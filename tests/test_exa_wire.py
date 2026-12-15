@@ -59,16 +59,32 @@ def test_unwire_restores_original() -> None:
     assert exa_wire.unwire(exa_wire.wire(original, with_key=True)) == original
 
 
-def test_has_key_reads_only_the_secret_file(
+def _run_wire(tmp_path: Path, *flags: str) -> dict[str, Any]:
+    (tmp_path / "config.yaml").write_text("{}\n")
+    assert exa_wire.main(["wire", str(tmp_path), *flags]) == 0
+    loaded = yaml.safe_load((tmp_path / "config.yaml").read_text())
+    assert isinstance(loaded, dict)
+    return loaded
+
+
+def test_wiring_never_looks_at_secrets(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The shell is sandboxed away from secrets/, so wiring cannot know whether
+    the key exists: the owner says so with --key, whatever secrets/ holds."""
+    assert not hasattr(exa_wire, "has_key")
     monkeypatch.setenv("EXA_API_KEY", "k")
-    assert not exa_wire.has_key(tmp_path)
     (tmp_path / "secrets").mkdir()
-    (tmp_path / "secrets" / "exa_api_key").write_text("  \n")
-    assert not exa_wire.has_key(tmp_path)
     (tmp_path / "secrets" / "exa_api_key").write_text("k\n")
-    assert exa_wire.has_key(tmp_path)
+    entry = _run_wire(tmp_path)["mcp_servers"]["exa"]
+    assert "headers" not in entry  # present key, no --key: still anonymous
+
+
+def test_key_flag_wires_the_secret_reference_without_a_secrets_dir(
+    tmp_path: Path,
+) -> None:
+    entry = _run_wire(tmp_path, "--key")["mcp_servers"]["exa"]
+    assert entry["headers"] == {"x-api-key": "${secret:exa_api_key}"}
 
 
 def test_gated_names_match_core_prefix() -> None:

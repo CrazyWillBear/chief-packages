@@ -11,11 +11,11 @@ Results come back as clean text, so there is no HTML scraping step.
    only if rate limits actually bite. With a key, every call spends the
    account's credits (free Starter tier: $10/month, about 2,500 searches).
    To add one: the owner creates it at <https://dashboard.exa.ai/api-keys> and
-   writes it to `secrets/exa_api_key` themselves. Only that file counts: an
-   `EXA_API_KEY` env var in your shell may not reach chief's own process.
-   Never have them paste it into chat. The key never lands in `config.yaml`:
-   the entry carries `x-api-key: ${secret:exa_api_key}`, which core expands at
-   connect time.
+   writes it to `secrets/exa_api_key` themselves, then tell you. Your shell
+   cannot read `secrets/` (OS sandbox), so you cannot check the file: take their
+   word and run the install with `EXA_KEY=1` (below). Never have them paste the
+   key into chat. The key never lands in `config.yaml`: the entry carries
+   `x-api-key: ${secret:exa_api_key}`, which the daemon expands at connect time.
 2. **Hide from any threads?** (e.g. group chats). Needs a core with per-thread
    MCP opt-out (chief v0.19.0+). `mcp_hide` REPLACES a thread's whole hide
    list, so for each thread the owner names: first read the current list with
@@ -30,11 +30,12 @@ Results come back as clean text, so there is no HTML scraping step.
 
 ## Steps
 
-1. Run `bash data/packages/exa-search/install.sh` with the `shell` tool. It:
+1. Run `bash data/packages/exa-search/install.sh` with the `shell` tool (prefix
+   `EXA_KEY=1` only if the owner has put a key in `secrets/exa_api_key`). It:
    - copies the skill and `scripts/exa_wire.py` to `skills/exa-search/`;
-   - merges `mcp_servers.exa` into `config.yaml` (with the key header only if
-     the secret exists; a header naming a missing secret makes core drop the
-     server);
+   - merges `mcp_servers.exa` into `config.yaml` (with the key header only under
+     `EXA_KEY=1`; a header naming a missing secret makes core skip the server and
+     log it, so if Exa is absent after `restart`, check the daemon log for that);
    - unions the three read-only tools onto `gate.approved` (they only read
      public pages, so no approval cards) and `mcp_exa_*` onto
      `typesafe.screen_tools` **if** that list is set (absent means core's
@@ -54,7 +55,8 @@ Results come back as clean text, so there is no HTML scraping step.
 5. If any of the owner's own skills or schedules do web search, set them an
    explicit budget (searches per run, `numResults`, fetches allowed).
 
-Added or removed the key later? Re-run `install.sh` and `restart`.
+Added or removed the key later? Re-run `install.sh` (with `EXA_KEY=1` if a key
+is there) and `restart`.
 
 ## Tools
 

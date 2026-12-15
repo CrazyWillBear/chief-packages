@@ -59,8 +59,8 @@ def test_manifest_validates_through_real_loader(core_available: bool) -> None:
     assert validate_mcp_servers(MANIFEST_PATH, servers) == []
 
     specs = parse_mcp_servers(servers)
-    assert len(specs) == 1
-    spec = specs[0]
+    assert {s.name for s in specs} == {"google-workspace", "google-workspace-login"}
+    spec = next(s for s in specs if s.name == "google-workspace")
     assert spec.name == "google-workspace"
     assert spec.url is None
     assert isinstance(spec.command, tuple)

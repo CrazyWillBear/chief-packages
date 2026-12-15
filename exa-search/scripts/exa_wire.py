@@ -4,20 +4,22 @@
 owner's ``gate.approved`` and ``typesafe.screen_tools``; this unions instead,
 and ``unwire`` removes only what ``wire`` added.
 
-The API key never enters config: when the ``exa_api_key`` secret file exists
-(``secrets/exa_api_key``) the entry carries an
-``x-api-key: ${secret:exa_api_key}`` header that core expands at connect time.
-Without it the header is left off and the server runs anonymously. A header
-pointing at a missing secret would make core drop the whole server, so the
-header is only written when the secret is really there. Only the file counts:
-an ``EXA_API_KEY`` in the installer's shell may not reach chief's own process.
+The API key never enters config, and wiring never looks for it: chief's shell
+runs in a sandbox that cannot read ``secrets/`` (macOS denies the read; Linux
+shows an empty directory), so a presence check would be wrong or fail. ``wire
+ROOT --key`` writes an ``x-api-key: ${secret:exa_api_key}`` header that the daemon
+expands at connect time; plain ``wire ROOT`` leaves it off and the server runs
+anonymously. The owner chooses ``--key`` after writing ``secrets/exa_api_key``
+themselves. A header naming a missing secret makes core skip the whole server
+and log why (the daemon-side report), so check the log if Exa is absent after
+``--key``.
 
 ``wire`` merges into an existing ``mcp_servers.exa`` entry: it manages ``url``
 and the ``x-api-key`` header, sets ``timeout`` only when absent, and keeps any
 other field the owner added. Config is rewritten with ``yaml.safe_dump``, so
 YAML comments in ``config.yaml`` are not preserved.
 
-Usage: exa_wire.py {wire|unwire|tools} ROOT
+Usage: exa_wire.py {wire ROOT [--key]|unwire ROOT|tools}
 """
 
 from __future__ import annotations
@@ -46,11 +48,6 @@ def gated_name(tool: str) -> str:
 
 def gated_tools() -> list[str]:
     return [gated_name(t) for t in TOOLS]
-
-
-def has_key(root: Path) -> bool:
-    path = root / "secrets" / SECRET
-    return path.is_file() and bool(path.read_text().strip())
 
 
 def server_entry(with_key: bool) -> dict[str, Any]:
@@ -140,7 +137,10 @@ def _write_atomic(path: Path, text: str) -> None:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) == 2 and argv[0] in ("wire", "unwire"):
+    flags = [a for a in argv[2:] if a.startswith("-")]
+    with_key = argv[:1] == ["wire"] and flags == ["--key"]
+    plain = len(argv) == 2 or (argv[:1] == ["wire"] and len(argv) == 3 and with_key)
+    if plain and argv[0] in ("wire", "unwire"):
         import yaml
 
         root = Path(argv[1]).resolve()
@@ -150,9 +150,8 @@ def main(argv: list[str]) -> int:
             return 0
         raw = yaml.safe_load(path.read_text()) if path.exists() else None
         if argv[0] == "wire":
-            key = has_key(root)
-            new = wire(raw or {}, key)
-            print(f"exa: wired ({'API key' if key else 'anonymous, no API key'})")
+            new = wire(raw or {}, with_key)
+            print(f"exa: wired ({'API key' if with_key else 'anonymous, no API key'})")
         else:
             new = unwire(raw or {})
             print("exa: unwired")
@@ -161,7 +160,7 @@ def main(argv: list[str]) -> int:
     if argv == ["tools"]:
         print("\n".join(gated_tools()))
         return 0
-    print("usage: exa_wire.py {wire ROOT|unwire ROOT|tools}", file=sys.stderr)
+    print("usage: exa_wire.py {wire ROOT [--key]|unwire ROOT|tools}", file=sys.stderr)
     return 2
 
 
