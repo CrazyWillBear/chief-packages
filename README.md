@@ -33,6 +33,7 @@ absence is the completion signal.
 - **apple-findmy** — Locate Apple devices and AirTags by driving FindMy.app with UI automation (peekaboo + AppleScript).
 - **apple-notes** — Manage Apple Notes via the memo CLI — create, search, edit, export.
 - **apple-reminders** — Apple Reminders via the remindctl CLI — add, list, complete, with due-vs-alarm handling.
+- **bitwarden** — Logins shared to chief from Bitwarden, filled, created and rotated through a privileged broker so chief never holds the vault secrets; the owner approves each use.
 - **claude-code** — Delegate coding tasks on other projects to the Claude Code CLI in one-shot print mode.
 - **duckduckgo-search** — Free web search (text/news) via the ddgs CLI — no API key.
 - **exa-search** — Web search and page fetch via Exa's hosted MCP server — clean, LLM-ready results; keyless (rate-limited) or with an API key.

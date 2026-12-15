@@ -24,3 +24,25 @@ real-loader tests actually execute instead of silently skipping:
 ```
 CHIEF_CORE_REQUIRED=1 uv run pytest
 ```
+
+## Bitwarden end-to-end
+
+`test_bitwarden_e2e.py` runs the broker against a throwaway Vaultwarden
+container and fills a login into a headless Chrome tab, so it needs Docker, `bw`
+on PATH (`npm i -g @bitwarden/cli`) and Google Chrome. Without them it skips;
+**`BITWARDEN_E2E_REQUIRED=1`** makes that a failure. `test_bitwarden_fill.py`
+(Chrome only, no vault) follows the same rule.
+So does `test_bitwarden_approval_page.py`, which approves with a virtual passkey in
+that Chrome.
+The red-team and leak-audit tests among the e2e ones are written up in
+`bitwarden/docs/redteam-report.md`.
+
+## Bitwarden install e2e
+
+`test_bitwarden_install_e2e.py` runs `bitwarden/root_install.sh` and
+`root_uninstall.sh` for real in a `debian:trixie` container with systemd as PID 1
+(built from `bitwarden_install/Dockerfile`), against a throwaway Vaultwarden. It
+needs Docker, `bw` on PATH and the network (the image, pip and npm), and follows the
+same `BITWARDEN_E2E_REQUIRED` rule. The container runs `--privileged` on the host's
+network, so the Dockerfile masks the units that would act on the host; keep it that
+way. macOS has no such test: the owner verifies it on a Mac.

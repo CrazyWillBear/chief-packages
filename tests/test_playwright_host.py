@@ -9,8 +9,10 @@ sends the ``chief/thread`` request ``_meta`` exactly as core does for a
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
-from collections.abc import Awaitable, Callable
+import tempfile
+from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +21,7 @@ import cdp_client
 import chrome_launch
 import login_host
 import pytest
+import tab_lookup
 from browser_pool import BLOCKED_MESSAGE, ENDED_MESSAGE, TAB_LOST_MESSAGE, TabLost
 from mcp import types
 from mcp.shared.memory import create_connected_server_and_client_session
@@ -161,6 +164,106 @@ def test_never_tools_are_hidden_and_refused() -> None:
     assert unsafe.isError and "not available" in _text(unsafe)
     assert unknown.isError
     assert pool.calls == []
+
+
+def test_the_tool_list_offers_no_tab_lookup() -> None:
+    # The session→tab lookup is a local socket for the broker: chief must not
+    # be able to ask about another session's tab.
+    async def scenario(client: Any, pool: FakePool, login: FakeLogin) -> list[str]:
+        return [t.name for t in (await client.list_tools()).tools]
+
+    names, _, _ = _run(scenario)
+    assert [n for n in names if "tab" in n or "lookup" in n] == ["browser_tabs"]
+    offered = [t.name for t in TOOLS if t.name != "browser_run_code_unsafe"]
+    assert names == [*offered, "login_link"]
+
+
+def test_the_lookup_never_answers_for_unscoped_calls() -> None:
+    class Pool:
+        def target_of(self, thread: str) -> str | None:
+            return f"T-{thread}"
+
+    assert browser_host.session_tab(Pool(), "A") == "T-A"
+    assert browser_host.session_tab(Pool(), browser_host.UNSCOPED) is None
+
+
+def test_shutdown_leaves_a_newer_hosts_lookup_socket(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``main`` itself, everything around the lookup socket faked. A restart
+    can overlap: a new host binds while the old one is still closing tabs."""
+    newer: list[tab_lookup.Listener] = []
+
+    async def nothing(*args: Any) -> None:
+        return None
+
+    class Child:
+        @staticmethod
+        async def start(spec: Any) -> Child:
+            return Child()
+
+        async def list_tools(self) -> list[types.Tool]:
+            return TOOLS
+
+        close = nothing
+
+    class Pool:
+        tab_lock = None
+        drop_all = reap_idle = nothing
+
+        def __init__(self, *args: Any) -> None:
+            pass
+
+        async def close_all(self) -> None:
+            newer.append(await tab_lookup.serve(sock, {"a": "NEW"}.get))
+
+    class Login:
+        store = open_session = None
+        sweep_expired = nothing
+
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+    class Mcp:
+        run = nothing
+
+        def create_initialization_options(self) -> None:
+            return None
+
+    class Viewer:
+        should_exit = False
+        serve = nothing
+
+    @contextlib.asynccontextmanager
+    async def stdio() -> AsyncIterator[tuple[None, None]]:
+        yield None, None
+
+    async def go() -> str:
+        await browser_host.main()
+        try:
+            return str(await tab_lookup.lookup(sock, "a"))
+        finally:
+            await newer[0].close()
+
+    for name, fake in {
+        "ensure_chrome": nothing,
+        "reconcile_tabs": nothing,
+        "keep_chrome_alive": nothing,
+        "PlaywrightChild": Child,
+        "BrowserPool": Pool,
+        "LoginHost": Login,
+        "build_server": lambda *args: Mcp(),
+        "build_app": lambda *args, **kwargs: None,
+        "stdio_server": stdio,
+        "TAB_SOCKET_GROUP": None,
+    }.items():
+        monkeypatch.setattr(browser_host, name, fake)
+    monkeypatch.setattr(browser_host.uvicorn, "Server", lambda config: Viewer())
+    # Not tmp_path: it can exceed the 104/108-byte limit on socket paths.
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        sock = Path(tmp) / "tabs.sock"
+        monkeypatch.setattr(browser_host, "TAB_SOCKET", sock)
+        assert asyncio.run(go()) == "NEW"
 
 
 @pytest.mark.parametrize(

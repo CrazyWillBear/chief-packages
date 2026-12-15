@@ -130,6 +130,7 @@ def pytest_configure(config: pytest.Config) -> None:
     CORE_AVAILABLE = _ensure_core_on_path()
     _package_scripts_on_path("google-workspace")
     _package_scripts_on_path("playwright")
+    _package_scripts_on_path("bitwarden")
 
 
 @pytest.fixture

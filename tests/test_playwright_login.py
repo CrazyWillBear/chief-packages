@@ -9,6 +9,7 @@ import asyncio
 from pathlib import Path
 from typing import Any
 
+import login_bridge
 import pytest
 from cdp_input import RESET_VIEWPORT, input_commands, viewport_commands
 from chrome_launch import chrome_args
@@ -218,6 +219,34 @@ def test_bridge_ends_when_the_phone_disconnects() -> None:
         return cdp
 
     assert "Page.stopScreencast" in [m for m, _ in asyncio.run(scenario()).sent]
+
+
+class DialogCdp(FakeCdp):
+    """A tab with an open dialog: some commands are never answered."""
+
+    async def send(self, method: str, params: dict[str, Any] | None = None) -> Any:
+        await super().send(method, params)
+        if method == "Page.stopScreencast" or (method, params) in RESET_VIEWPORT[1:]:
+            await asyncio.Event().wait()
+        return {}
+
+
+def test_bridge_teardown_is_not_held_open_by_an_unanswered_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(login_bridge, "TEARDOWN_SECONDS", 0.05, raising=False)
+
+    async def scenario() -> DialogCdp:
+        cdp = DialogCdp()
+        phone = FakePhone([{"t": "hello", "w": 400, "h": 800, "dpr": 2}, {"t": "done"}])
+        task = asyncio.create_task(run_bridge(cdp, phone))
+        done, _ = await asyncio.wait({task}, timeout=5)
+        assert done, "the teardown never returned"
+        assert task.result() == "done"
+        return cdp
+
+    methods = [m for m, _ in asyncio.run(scenario()).sent]
+    assert methods[-len(RESET_VIEWPORT) :] == [m for m, _ in RESET_VIEWPORT]
 
 
 # --- viewer HTTP surface ---------------------------------------------------

@@ -168,9 +168,9 @@ def test_build_consent_url_generates_random_state_and_challenge(
         .rstrip(b"=")
         .decode()
     )
-    assert urllib.parse.parse_qs(urllib.parse.urlsplit(u1).query)[
-        "code_challenge"
-    ] == [expected]
+    assert urllib.parse.parse_qs(urllib.parse.urlsplit(u1).query)["code_challenge"] == [
+        expected
+    ]
 
 
 # --- Client config parsing (Fix 5) --------------------------------------------
@@ -240,9 +240,7 @@ def test_from_secret_file_warns_and_tightens_loose_perms(
     OAuthClient.from_secret_file(p)
     err = capsys.readouterr().err
     assert "WARNING" in err
-    assert stat.S_IMODE(p.stat().st_mode) == 0o600, oct(
-        stat.S_IMODE(p.stat().st_mode)
-    )
+    assert stat.S_IMODE(p.stat().st_mode) == 0o600, oct(stat.S_IMODE(p.stat().st_mode))
 
 
 # --- Paste parsing ------------------------------------------------------------
@@ -406,18 +404,14 @@ def test_consume_pending_state_rejects_mismatch(tmp_path: Path) -> None:
     """A pasted state that does not match the issued state is refused — the CSRF
     / injected-consent guard."""
     creds = tmp_path / "google_tokens"
-    build_consent_url(
-        CLIENT, "me@company.com", credentials_dir=creds, state="right"
-    )
+    build_consent_url(CLIENT, "me@company.com", credentials_dir=creds, state="right")
     with pytest.raises(StateMismatchError):
         consume_pending_state("me@company.com", "wrong", credentials_dir=creds)
 
 
 def test_consume_pending_state_rejects_absent_state(tmp_path: Path) -> None:
     creds = tmp_path / "google_tokens"
-    build_consent_url(
-        CLIENT, "me@company.com", credentials_dir=creds, state="right"
-    )
+    build_consent_url(CLIENT, "me@company.com", credentials_dir=creds, state="right")
     with pytest.raises(StateMismatchError):
         consume_pending_state("me@company.com", None, credentials_dir=creds)
 
@@ -441,9 +435,7 @@ def test_consume_pending_state_non_ascii_paste_fails_closed(tmp_path: Path) -> N
 def test_consume_pending_state_refuses_stale_session(tmp_path: Path) -> None:
     """A pending session older than the TTL is refused (#16.3)."""
     creds = tmp_path / "google_tokens"
-    build_consent_url(
-        CLIENT, "me@company.com", credentials_dir=creds, state="right"
-    )
+    build_consent_url(CLIENT, "me@company.com", credentials_dir=creds, state="right")
     path = pending_state_path("me@company.com", creds)
     data = json.loads(path.read_text())
     stale = datetime.now(UTC) - (oc._PENDING_STATE_TTL * 2)
@@ -457,9 +449,7 @@ def test_consume_pending_state_refuses_missing_issue_time(tmp_path: Path) -> Non
     """A pending session with no ``issued_at`` (stripped/old-format) fails closed
     rather than being exchangeable indefinitely (#16.3)."""
     creds = tmp_path / "google_tokens"
-    build_consent_url(
-        CLIENT, "me@company.com", credentials_dir=creds, state="right"
-    )
+    build_consent_url(CLIENT, "me@company.com", credentials_dir=creds, state="right")
     path = pending_state_path("me@company.com", creds)
     data = json.loads(path.read_text())
     del data["issued_at"]
@@ -576,9 +566,7 @@ def test_second_account_authorizes_without_disturbing_the_first(
     assert first.exists() and second.exists()
     assert first.read_bytes() == before
     assert load_credential("work@company.com", credentials_dir=creds)["token"] == "a1"
-    assert (
-        load_credential("personal@gmail.com", credentials_dir=creds)["token"] == "a2"
-    )
+    assert load_credential("personal@gmail.com", credentials_dir=creds)["token"] == "a2"
 
 
 @pytest.mark.parametrize(
@@ -626,9 +614,7 @@ def test_expiry_iso_loads_in_google_auth_at_whole_second(
     from google.oauth2.credentials import Credentials
 
     frozen = datetime(2026, 1, 1, 12, 34, 56, 0, tzinfo=UTC)  # microsecond == 0
-    monkeypatch.setattr(
-        oc, "datetime", SimpleNamespace(now=lambda tz=None: frozen)
-    )
+    monkeypatch.setattr(oc, "datetime", SimpleNamespace(now=lambda tz=None: frozen))
     expiry = oc._expiry_iso(3600)
     assert expiry is not None and expiry.endswith(".000000Z"), expiry
 
@@ -673,9 +659,7 @@ def test_end_to_end_paste_to_disk(token_endpoint: str, tmp_path: Path) -> None:
     assert not (creds / f".{GRANTED_EMAIL}.pending.json").exists()
 
 
-def test_end_to_end_rejects_forged_state(
-    token_endpoint: str, tmp_path: Path
-) -> None:
+def test_end_to_end_rejects_forged_state(token_endpoint: str, tmp_path: Path) -> None:
     """A paste whose state does not match the issued session is refused before
     any exchange happens."""
     creds = tmp_path / "google_tokens"

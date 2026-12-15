@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 from cdp_input import RESET_VIEWPORT, input_commands, viewport_commands
 
 JPEG_QUALITY = 60
+TEARDOWN_SECONDS = 5.0  # per command: an open dialog leaves some unanswered
 
 
 class Cdp(Protocol):
@@ -103,8 +104,7 @@ async def run_bridge(cdp: Cdp, phone: Phone) -> str:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await frames
     finally:
-        with contextlib.suppress(Exception):
-            await cdp.send("Page.stopScreencast")
-        for method, params in RESET_VIEWPORT:
+        for method, params in [("Page.stopScreencast", None), *RESET_VIEWPORT]:
             with contextlib.suppress(Exception):
-                await cdp.send(method, params)
+                async with asyncio.timeout(TEARDOWN_SECONDS):
+                    await cdp.send(method, params)

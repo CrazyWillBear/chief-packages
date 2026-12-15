@@ -74,7 +74,8 @@ def test_mcp_registration_forces_read_only_false(core_available: bool) -> None:
     manager = McpManager(registry)
 
     count = manager._register_tools(
-        ServerConfig(name=MCP_SERVER_NAME), _listing_with_read_only_hints())
+        ServerConfig(name=MCP_SERVER_NAME), _listing_with_read_only_hints()
+    )
     assert count == len(WRITE_TOOLS)
 
     specs = registry.specs()

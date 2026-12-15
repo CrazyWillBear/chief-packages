@@ -494,9 +494,7 @@ def credential_path(account: str, credentials_dir: str | os.PathLike[str]) -> Pa
     return Path(credentials_dir) / f"{_normalize_account(account)}.json"
 
 
-def pending_state_path(
-    account: str, credentials_dir: str | os.PathLike[str]
-) -> Path:
+def pending_state_path(account: str, credentials_dir: str | os.PathLike[str]) -> Path:
     """Where the per-account pending ``state`` + PKCE verifier live between
     ``build_consent_url`` and the paste-back exchange. Hidden dotfile, same
     path-safety choke point as the credential file."""
@@ -586,9 +584,7 @@ def consume_pending_state(
     return verifier
 
 
-def _clear_pending_state(
-    account: str, credentials_dir: str | os.PathLike[str]
-) -> None:
+def _clear_pending_state(account: str, credentials_dir: str | os.PathLike[str]) -> None:
     """Remove a consumed pending-state file. Best-effort — a leftover file only
     means the next `url` reissues it."""
     try:
@@ -627,8 +623,10 @@ def store_credential(
     _ensure_credentials_dir(credentials_dir)
 
     scope_value = token.get("scope")
-    granted = scope_value.split() if isinstance(scope_value, str) and scope_value else (
-        list(scopes)
+    granted = (
+        scope_value.split()
+        if isinstance(scope_value, str) and scope_value
+        else (list(scopes))
     )
     record: dict[str, Any] = {
         "account": acct,
@@ -827,11 +825,7 @@ def _write_secret_json(path: Path, record: dict[str, Any]) -> None:
 
 def _cmd_url(args: argparse.Namespace) -> int:
     client = OAuthClient.from_secret_file(args.client)
-    print(
-        build_consent_url(
-            client, args.account, credentials_dir=args.credentials_dir
-        )
-    )
+    print(build_consent_url(client, args.account, credentials_dir=args.credentials_dir))
     return 0
 
 

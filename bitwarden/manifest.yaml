@@ -1,0 +1,23 @@
+name: bitwarden
+description: List the logins shared to chief from Bitwarden, fill them into its browser tab, run commands with their secrets, and create and rotate logins, through a broker that keeps the vault secrets away from the agent.
+dependencies:
+  - screening
+  - playwright
+mcp_servers:
+  # Informational: `bw_install.py wire` (run by install.sh) writes the real
+  # entry into config.yaml with absolute paths, the BW_BROKER_SOCKET env and
+  # `session_context: true`, without which vault_fill_login,
+  # vault_run_with_secret, vault_create_login, vault_rotate and vault_status
+  # refuse every call.
+  bitwarden:
+    command:
+      - .venv/bin/python
+      - skills/bitwarden/scripts/bw_relay.py
+skills:
+  - skills/bitwarden
+config_keys:
+  - mcp_servers.bitwarden
+  - mcp_servers.playwright.env
+  - gate.approved
+secrets: []
+python_deps: []

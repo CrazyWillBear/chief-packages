@@ -116,6 +116,7 @@ def test_one_server_runs_the_host_with_session_context() -> None:
     assert env["WORKSPACE"] == f"{base}/workspace"
     assert env["CDP_PORT"] == "9322"
     assert env["VIEWER_PORT"] == "8131"
+    assert env["TAB_SOCKET"] == f"{base}/tabs.sock"
     assert env["PUBLIC_BASE"] == "https://mini.ts.net/browser"
     # node's dir leads PATH: each child is a node script.
     assert env["PATH"].split(":")[0] == "/opt/homebrew/bin"
