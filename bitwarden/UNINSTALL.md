@@ -1,9 +1,12 @@
 # Uninstalling bitwarden
 
-1. From chief's repo root, unwire `config.yaml` (the server, the gate entries, and the
-   browser host's tab socket, which goes back to `data/playwright/`):
+1. From chief's repo root, unwire `config.yaml`:
    `uv run python skills/bitwarden/scripts/bw_install.py unwire .`
-2. Drop the owner's persisted "always allow" answers for these tools — core keeps them in
+   That removes the server, its gate entries (the owner's saved "always" rules included)
+   and the shell block on the broker's socket, gives chief back the `browser_evaluate` and
+   `browser_network_request` it took away, and returns the browser host's tab socket to
+   `data/playwright/`.
+2. Drop any "always allow" answers for these tools that an older core kept in
    `data/gate_approved.json`:
    `uv run python -c "import json,pathlib; p=pathlib.Path('data/gate_approved.json'); p.exists() and p.write_text(json.dumps(sorted(n for n in json.loads(p.read_text()) if not n.startswith('mcp_bitwarden_'))))"`.
 3. Delete the installed skill dir: `rm -rf skills/bitwarden`.
@@ -11,7 +14,7 @@
 5. `restart`.
 6. Text the owner this command, with chief's user name (`id -un`) filled in, to run from
    an admin account. It removes the broker's service, user, groups and files, the stored
-   credentials and passkeys included:
+   credentials and audit log included:
 
    ```sh
    d="$(mktemp -d)" &&

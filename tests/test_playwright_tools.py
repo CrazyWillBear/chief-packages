@@ -124,6 +124,24 @@ def test_one_server_runs_the_host_with_session_context() -> None:
     assert PIN.count(".") == 2
 
 
+def test_wire_scopes_every_write_tool_by_the_playwright_hook() -> None:
+    wired = wire({"gate": {"always_scope": {"kept": ["arg"]}}}, Path("/r"), HOST)
+    assert wired["gate"]["always_scope"] == {
+        "kept": ["arg"],
+        **{gated_name(t): {"hook": "playwright"} for t in WRITE_TOOLS},
+    }
+    assert wire(wired, Path("/r"), HOST) == wired
+
+
+def test_a_reinstall_keeps_exclude_tools() -> None:
+    installed = wire({}, Path("/r"), HOST)
+    assert "exclude_tools" not in installed["mcp_servers"]["playwright"]
+    installed["mcp_servers"]["playwright"]["exclude_tools"] = ["browser_evaluate"]
+
+    again = wire(installed, Path("/r"), HOST)
+    assert again["mcp_servers"]["playwright"]["exclude_tools"] == ["browser_evaluate"]
+
+
 def test_wire_migrates_the_old_two_server_layout() -> None:
     old: dict[str, Any] = {
         "mcp_servers": {

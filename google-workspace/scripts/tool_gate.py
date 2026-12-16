@@ -111,6 +111,10 @@ WRITE_TOOLS: frozenset[str] = frozenset(
     }
 )
 
+#: Writes whose "always" covers only a repeat of these arguments' values: core's
+#: ``gate.always_scope``. A send's is its recipients.
+SCOPED_TOOLS: dict[str, tuple[str, ...]] = {"send_gmail_message": ("to", "cc", "bcc")}
+
 #: Every core-tier google-workspace tool this package governs.
 ALL_TOOLS: frozenset[str] = READ_TOOLS | WRITE_TOOLS
 
@@ -138,15 +142,24 @@ def write_tool_names() -> list[str]:
     return sorted(gated_name(t) for t in WRITE_TOOLS)
 
 
-def _approved_yaml() -> str:
-    """A ready-to-merge ``config.yaml`` block registering the read allowlist.
+def always_scope() -> dict[str, list[str]]:
+    """``gate.always_scope`` entries: gated write name -> the arguments scoped on."""
+    return {gated_name(t): list(args) for t, args in SCOPED_TOOLS.items()}
 
-    Paste under the top-level ``gate:`` key (merge with any existing
-    ``approved:`` entries). Writes are intentionally omitted — that omission is
-    the posture.
+
+def _approved_yaml() -> str:
+    """A ready-to-merge ``config.yaml`` ``gate:`` block: the read allowlist, and
+    what an "always" on a write is scoped to.
+
+    Merge with any existing entries. Writes are intentionally omitted from
+    ``approved:`` — that omission is the posture.
     """
     lines = ["gate:", "  approved:"]
     lines += [f"    - {name}" for name in read_allowlist()]
+    lines += ["  always_scope:"]
+    lines += [
+        f"    {name}: [{', '.join(args)}]" for name, args in always_scope().items()
+    ]
     return "\n".join(lines)
 
 
@@ -155,7 +168,7 @@ _USAGE = (
     "  reads         gated read tool names to register on gate.approved\n"
     "  writes        gated write tool names (left off gate.approved — they card)\n"
     "  all           every governed tool name\n"
-    "  approved-yaml a config.yaml gate.approved block for the reads"
+    "  approved-yaml a config.yaml gate block: the reads, and scoped writes"
 )
 
 

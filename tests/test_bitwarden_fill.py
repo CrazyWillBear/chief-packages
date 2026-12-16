@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 from collections.abc import Callable, Iterator
 from typing import Any
 
@@ -294,6 +295,38 @@ def test_a_failed_submit_leaves_no_password_in_the_page(
             await cdp_client.close_tab(chrome_port, target)
 
     assert asyncio.run(go()) == "next=,username=alice,password="
+
+
+@pytest.mark.parametrize("page", ["stuck", "mfa"])
+def test_a_revealed_password_box_is_empty_after_an_in_place_login(
+    chrome_port: int, site: bitwarden_site.Site, page: str
+) -> None:
+    async def go() -> tuple[str, str]:
+        url = f"http://127.0.0.1:{site.port}/reveal-{page}"
+        target = await cdp_client.create_tab(chrome_port, url)
+        try:
+            fill = bw_fill.fill_in_tab(chrome_port, target, _login("http://127.0.0.1/"))
+            if page == "stuck":
+                with pytest.raises(bw_fill.FillError, match="still shows the login"):
+                    await fill
+            else:
+                assert await fill == "needs_code"
+            conn = await cdp_client.CdpConnection.open(
+                await cdp_client.page_ws_url(chrome_port, target)
+            )
+            try:  # what the agent's browser tools could then do
+                click = "document.getElementById('reveal').click()"
+                await conn.send("Runtime.evaluate", {"expression": click})
+                tree = await conn.send("Accessibility.getFullAXTree")
+            finally:
+                await conn.close()
+            return await _inputs(chrome_port, target), json.dumps(tree)
+        finally:
+            await cdp_client.close_tab(chrome_port, target)
+
+    inputs, tree = asyncio.run(go())
+    assert "password=" in inputs.split(",")
+    assert PASSWORD not in tree
 
 
 def test_check_site() -> None:

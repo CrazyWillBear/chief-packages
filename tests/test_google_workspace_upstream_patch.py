@@ -34,6 +34,7 @@ from types import ModuleType
 from typing import Any
 
 import pytest
+import tool_gate
 from conftest import repo_root
 
 PACKAGE = repo_root() / "google-workspace"
@@ -532,3 +533,18 @@ def test_catalog_tool_names_exist_in_pinned_upstream(pristine_upstream: Path) ->
         f"tool_gate governs tool name(s) absent from the pinned upstream: "
         f"{sorted(missing)} — a rename would leave them ungated"
     )
+
+
+def test_send_scope_args_are_upstream_parameters(pristine_upstream: Path) -> None:
+    """An "always" on a send is saved per ``to``/``cc``/``bcc``: a rule on a name
+    the tool does not take would cover every recipient."""
+    source = (pristine_upstream / "gmail" / "gmail_tools.py").read_text()
+    [send] = [
+        node
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "send_gmail_message"
+    ]
+    parameters = {a.arg for a in (*send.args.args, *send.args.kwonlyargs)}
+    scoped = tool_gate.SCOPED_TOOLS["send_gmail_message"]
+    assert scoped == ("to", "cc", "bcc")
+    assert set(scoped) <= parameters

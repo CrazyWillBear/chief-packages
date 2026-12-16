@@ -2,9 +2,7 @@
 # The owner's half of installing bitwarden, run as root from an admin account:
 #
 #   sudo bash root_install.sh --chief-user USER \
-#     (--tailscale-serve | --approval-url URL) \
-#     [--server-url URL] [--collection ID] [--approval-host HOST] \
-#     [--approval-port PORT] [--ca-cert PATH]
+#     [--server-url URL] [--collection ID] [--ca-cert PATH]
 #
 # It creates the broker's user and the group that may reach its sockets, copies
 # the broker and its dependencies under one root-owned directory, asks you for
@@ -21,13 +19,10 @@ tool="$here/scripts/bw_install.py"
 fail() { echo "install: $*" >&2; exit 1; }
 py() { python3 -B "$tool" "$@"; }
 
-user="" server_url="https://vault.bitwarden.com" collection="" approval_url=""
-approval_host="" approval_port=8132 ca_cert="" serve=0
+user="" server_url="https://vault.bitwarden.com" collection="" ca_cert=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --tailscale-serve) serve=1; shift; continue ;;
-    --chief-user | --server-url | --collection | --approval-url | \
-      --approval-host | --approval-port | --ca-cert) ;;
+    --chief-user | --server-url | --collection | --ca-cert) ;;
     *) fail "unknown option $1" ;;
   esac
   [ $# -ge 2 ] || fail "$1 needs a value"
@@ -35,23 +30,11 @@ while [ $# -gt 0 ]; do
     --chief-user) user="$2" ;;
     --server-url) server_url="$2" ;;
     --collection) collection="$2" ;;
-    --approval-url) approval_url="$2" ;;
-    --approval-host) approval_host="$2" ;;
-    --approval-port) approval_port="$2" ;;
     --ca-cert) ca_cert="$2" ;;
   esac
   shift 2
 done
 [ -n "$user" ] || fail "--chief-user is required"
-if [ "$serve" = 1 ]; then
-  [ -z "$approval_url" ] || fail "give --tailscale-serve or --approval-url, not both"
-else
-  [ -n "$approval_url" ] || fail "give --tailscale-serve or --approval-url URL"
-fi
-case "$approval_port" in
-  "" | *[!0-9]*) fail "--approval-port must be a number" ;;
-esac
-
 # 1. Where this runs.
 [ "$(id -u)" = 0 ] || fail "run this with sudo, from an admin account"
 case "$(uname)" in
@@ -103,14 +86,11 @@ for binary in "$(command -v python3)" "$node_path" "$npm_path" "$(dirname "$BASE
 done
 
 # 6. The credentials, from your terminal, before anything is changed.
-tmp="" changed=0 mounted=0
+tmp="" changed=0
 cleanup() {
   status=$?
   [ -z "$tmp" ] || rm -rf "$tmp"
   if [ "$status" -ne 0 ] && [ "$changed" = 1 ]; then
-    if [ "$mounted" = 1 ]; then
-      tailscale serve --set-path /bitwarden off >/dev/null 2>&1 || true
-    fi
     echo "partial install: run root_uninstall.sh, then try again" >&2
   fi
 }
@@ -164,7 +144,7 @@ own() { # owner:group mode directory...
   chmod "$mode" "$@" # after chown, which can clear setgid
 }
 own "root:$root_group" 0755 "$BASE" "$BASE/lib" "$SCRIPTS" "$DATA" "$VENV" "$BW"
-own "$BROKER_USER:$BROKER_USER" 0700 "$STATE" "$APPROVALS" "$APPDATA"
+own "$BROKER_USER:$BROKER_USER" 0700 "$STATE" "$APPDATA"
 own "$BROKER_USER:$ACCESS_GROUP" 2750 "$(dirname "$BROKER_SOCKET")"
 own "$user:$ACCESS_GROUP" 2750 "$(dirname "$TAB_SOCKET")"
 
@@ -193,31 +173,6 @@ install -o "$BROKER_USER" -g "$BROKER_USER" -m 0600 "$tmp/credentials.json" \
   "$CREDENTIALS"
 rm -rf "$tmp"
 
-# 12. The approval page on the tailnet.
-if [ "$serve" = 1 ]; then
-  command -v tailscale >/dev/null || fail "tailscale not found"
-  # A link is half of what guards the page: it must stay off the internet.
-  tailscale serve status --json | py funnel-check ||
-    fail "Tailscale Funnel is on, so the approval page would be public. Turn it
-off (tailscale funnel reset) and install again"
-  tailscale serve --bg --set-path /bitwarden \
-    "http://127.0.0.1:$approval_port" >/dev/null
-  mounted=1
-  dns="$(tailscale status --json | python3 -c \
-    'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')"
-  approval_url="https://$dns/bitwarden"
-fi
-# "MODE HOST": plain http, unless to localhost, approves with a PIN.
-parsed="$(python3 -c '
-import sys, urllib.parse
-u = urllib.parse.urlsplit(sys.argv[1])
-assert u.scheme in ("http", "https") and u.hostname
-pin = u.scheme == "http" and u.hostname != "localhost"
-print("pin" if pin else "passkey", u.hostname if u.scheme == "http" else "127.0.0.1")
-' "$approval_url" 2>/dev/null)" || fail "not an http(s) URL: $approval_url"
-mode="${parsed%% *}"
-[ -n "$approval_host" ] || approval_host="${parsed#* }"
-
 service_path="$(dirname "$node_path"):/usr/bin:/bin"
 as_broker() { # a broker script, as the broker
   local script="$1"
@@ -226,14 +181,7 @@ as_broker() { # a broker script, as the broker
     "$VENV/bin/python" -B "$SCRIPTS/$script" "$@"
 }
 
-# 13. The PIN.
-if [ "$mode" = pin ]; then
-  echo "Approvals at $approval_url are plain http, so they use a PIN (weaker than"
-  echo "a passkey). Choose one of 6 to 64 characters."
-  as_broker bw_approvals.py set-pin --dir "$APPROVALS" || fail "no PIN was set"
-fi
-
-# 14. Log in once, and look at what chief would be handed.
+# 12. Log in once, and look at what chief would be handed.
 checked=0
 as_broker bw_install.py check-vault --credentials "$CREDENTIALS" --bw "$BW_BIN" \
   --server-url "$server_url" --appdata "$APPDATA" \
@@ -248,14 +196,13 @@ case "$checked" in
   *) fail "the vault check failed" ;;
 esac
 
-# 15. The service.
+# 13. The service.
 extra=(${ca_args[@]+"${ca_args[@]}"})
 if [ -n "$collection" ]; then
   extra+=(--collection "$collection")
 fi
 py service --platform "$platform" --chief-uid "$chief_uid" \
-  --server-url "$server_url" --approval-url "$approval_url" \
-  --approval-host "$approval_host" --approval-port "$approval_port" \
+  --server-url "$server_url" \
   --path "$service_path" ${extra[@]+"${extra[@]}"} >"$SERVICE_FILE"
 chmod 0644 "$SERVICE_FILE"
 if [ "$platform" = linux ]; then
@@ -270,29 +217,18 @@ else
   launchctl bootstrap system "$SERVICE_FILE"
 fi
 
-# 16. It listens, or says why not.
+# 14. It listens, or says why not.
 for _ in $(seq 30); do
   [ -S "$BROKER_SOCKET" ] && break
   sleep 1
 done
 [ -S "$BROKER_SOCKET" ] || fail "the broker did not start; see: $logs"
 
-# 17. The passkey.
-if [ "$mode" = passkey ]; then
-  link="$(as_broker bw_approvals.py enroll --dir "$APPROVALS" --url "$approval_url")"
-  echo
-  echo "Register your passkey: open on your phone within 15 minutes"
-  echo "  $link"
-  echo "A new link, if that one expires:"
-  echo "  sudo -u $BROKER_USER $VENV/bin/python $SCRIPTS/bw_approvals.py" \
-    "enroll --dir $APPROVALS --url $approval_url"
-fi
-
-# 18. What chief's installer and the uninstaller read.
-printf 'CHIEF_USER=%q\nTAILSCALE=%s\n' "$user" "$serve" >"$INSTALL_ENV"
+# 15. What chief's installer reads.
+printf 'CHIEF_USER=%q\n' "$user" >"$INSTALL_ENV"
 chmod 0644 "$INSTALL_ENV"
 
-# 19.
+# 16.
 cat <<EOF
 
 The broker is running. Next:

@@ -36,6 +36,16 @@ def _login_form(next_page: str = "", extra: str = "") -> str:
     )
 
 
+# A "show password" button, as login pages have.
+_REVEAL = (
+    '<button type="button" id="reveal" '
+    "onclick=\"document.querySelector('[name=password]').type='text'\">Show</button>"
+)
+# Signs in without leaving: the form stays, and a code field joins it.
+_ASKS_A_CODE = (
+    'onsubmit="event.preventDefault();'
+    "this.insertAdjacentHTML('beforeend','<input autocomplete=one-time-code>')\""
+)
 _SIGNUP = (
     '<form method="post" action="/signup">'
     '<input type="text" name="username" autocomplete="username">'
@@ -235,6 +245,9 @@ class Site:
                 f'<iframe src="http://inner.example.test:{self.port}/login"></iframe>'
             ),
             "/stuck": _login_form(extra='onsubmit="event.preventDefault()"'),
+            "/reveal-stuck": _login_form(extra='onsubmit="event.preventDefault()"')
+            + _REVEAL,
+            "/reveal-mfa": _login_form(extra=_ASKS_A_CODE) + _REVEAL,
             # A passkey button that never asks for one, beside a password form.
             "/dead-passkey": _login_form()
             + '<button type="button">Sign in with a passkey</button>',

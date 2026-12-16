@@ -12,8 +12,9 @@ classified once, here. chief core registers a discovered MCP tool as
 - **write** — acting *as the owner* in a browser that may be logged in:
   clicking, typing, submitting, uploading local files, running page JS, and
   reading one network request in full (its headers carry credentials). Left
-  OFF ``gate.approved`` so each one raises the approval card (the owner can
-  answer "always" per tool).
+  OFF ``gate.approved`` so each one raises the approval card. Each is also on
+  ``gate.always_scope``, so "always" covers that tool on the site the session's
+  tab is on (``../hooks.py``) and no other.
 - **never** — ``browser_run_code_unsafe`` runs arbitrary code inside the
   server's own node process: host code execution, not browsing. Put on
   ``gate.never``.
@@ -203,8 +204,13 @@ def wire(config: dict[str, Any], root: Path, host: Host) -> dict[str, Any]:
     out = copy.deepcopy(config)
     # `or {}`, not setdefault: a bare `mcp_servers:` / `gate:` key is None.
     servers = out["mcp_servers"] = out.get("mcp_servers") or {}
-    old_env = (servers.get(MCP_SERVER_NAME) or {}).get("env") or {}
+    old = servers.get(MCP_SERVER_NAME) or {}
+    old_env = old.get("env") or {}
     servers[MCP_SERVER_NAME] = server_entry(root, host)
+    # Tools the owner or another package (bitwarden) keeps from registering
+    # stay out: a reinstall would hand them back.
+    if "exclude_tools" in old:
+        servers[MCP_SERVER_NAME]["exclude_tools"] = old["exclude_tools"]
     # A tab socket another package (bitwarden) moved and opened to its group
     # stays where it is: a reinstall would cut that package off.
     if old_env.get("TAB_SOCKET_GROUP") and old_env.get("TAB_SOCKET"):
@@ -215,6 +221,10 @@ def wire(config: dict[str, Any], root: Path, host: Host) -> dict[str, Any]:
     current = [t for t in gate.get("approved") or [] if t != OLD_LOGIN_LINK_TOOL]
     gate["approved"] = _union(current, _gated(READ_TOOLS) + [LOGIN_LINK_TOOL])
     gate["never"] = _union(gate.get("never"), _gated(NEVER_TOOLS))
+    # "Always" on a write tool covers the site the tab is on (../hooks.py).
+    scopes = gate["always_scope"] = gate.get("always_scope") or {}
+    for tool in _gated(WRITE_TOOLS):
+        scopes[tool] = {"hook": MCP_SERVER_NAME}
     # Only extend an explicit screen list. Absent means core's default, which
     # already screens mcp_*; writing a list would replace (narrow) it.
     typesafe = out.get("typesafe")

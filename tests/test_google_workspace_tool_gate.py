@@ -20,9 +20,13 @@ must actually run, not skip.
 
 from __future__ import annotations
 
+import asyncio
+from pathlib import Path
 from typing import Any
 
 import pytest
+import tool_gate
+import yaml
 
 # Reached via sys.path (conftest puts google-workspace/scripts/ on it), same as the
 # gw_aliases / sender_trust package scripts.
@@ -123,3 +127,54 @@ def test_omitted_tool_still_raises_a_card(core_available: bool) -> None:
     empty = GatePolicy()
     assert empty.decide(gated_name("search_gmail_messages")) is Decision.ASK
     assert empty.decide(gated_name("send_gmail_message")) is Decision.ASK
+
+
+SEND = gated_name("send_gmail_message")
+
+
+def _installed(capsys: pytest.CaptureFixture[str]) -> dict[str, Any]:
+    """The ``config.yaml`` block install tells the owner to merge."""
+    assert tool_gate.main(["approved-yaml"]) == 0
+    block = yaml.safe_load(capsys.readouterr().out)
+    assert isinstance(block, dict)
+    return block
+
+
+def test_the_config_block_scopes_always_on_a_send_to_its_recipients(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert _installed(capsys)["gate"] == {
+        "approved": read_allowlist(),
+        "always_scope": {SEND: ["to", "cc", "bcc"]},
+    }
+
+
+def test_a_send_hearted_to_one_recipient_cards_for_another(
+    core_available: bool, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    if not core_available:
+        pytest.skip(_SKIP)
+    import chief_gate
+
+    async def send(**kwargs: object) -> str:
+        return "sent"
+
+    box = chief_gate.gate_from_config(_installed(capsys), {SEND: send}, tmp_path)
+    mail = {"to": "a@example.com", "subject": "s", "body": "b"}
+
+    async def go() -> None:
+        await box.call(SEND, **mail)
+        assert box.ran == []
+        await box.settle()
+        assert await box.call(SEND, **{**mail, "body": "another"}) == "sent"
+        assert len(box.questions) == 1
+        for change in (
+            {"to": "b@example.com"},
+            {"cc": "b@example.com"},
+            {"bcc": "b@example.com"},
+        ):
+            await box.call(SEND, **{**mail, **change})
+        assert len(box.questions) == 4
+
+    asyncio.run(go())
+    assert box.ran == [SEND, SEND]

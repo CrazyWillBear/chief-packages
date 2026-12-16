@@ -1,8 +1,8 @@
 """Fill a login or a new password, or sign in with a passkey, in a tab over CDP.
 
 The top page and the frame holding the field must both match the item, checked
-again before every field. A fill the owner approved for one site also keeps the
-top page on that site's origin. Secrets go in with ``Input.insertText``: never into a
+again before every field. A sign-up's fill also keeps the top page on the origin
+it was started on. Secrets go in with ``Input.insertText``: never into a
 script's source, a log line, an exception or a reply.
 
 A passkey is never typed: it sits in a virtual authenticator from just before the
@@ -151,7 +151,12 @@ PAGE_JS = r"""(action) => {
     if (active instanceof HTMLInputElement && !typed.includes(active)) {
       typed.push(active);
     }
-    for (const el of typed) el.value = "";
+    for (const el of typed) {
+      el.value = "";
+      // So the page's framework drops its copy too.
+      el.dispatchEvent(new Event("input", {bubbles: true}));
+      el.dispatchEvent(new Event("change", {bubbles: true}));
+    }
     return typed.length;
   }
 }"""
@@ -424,12 +429,13 @@ async def fill_login(page: Page, login: Login, settle: float = SETTLE_SECONDS) -
         await _fill_field(page, scan, login, "password")
         await _submit(page, scan)
         return await _outcome(page, settle)
-    except BaseException:  # a cancelled (timed out) fill must clear up too
+    finally:
+        # A login that stays on the page (a code asked for in place) would leave
+        # the password in its box; a cancelled (timed out) fill clears up too.
         if typed:
             with contextlib.suppress(Exception):
                 async with asyncio.timeout(CLEAR_SECONDS):
                     await _everywhere(page, "clear")
-        raise
 
 
 async def _asserted(page: Page, authenticator_id: str) -> None:
