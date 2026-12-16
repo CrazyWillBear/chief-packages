@@ -3,9 +3,10 @@
 
 It makes no decisions: each tool call is one request to the broker's socket
 (``BW_BROKER_SOCKET``), and the broker decides what comes back. It holds a secret
-only when the broker answers an approved run: it runs the command as chief and
-returns the scrubbed output (``bw_run``). A fill, a run, a new login and a password
-change also name the calling chief session (the ``chief/thread`` request meta).
+only when the broker answers an approved run: it runs the command as chief, walled
+off from the broker, and returns the scrubbed output (``bw_run``). A fill, a run,
+a new login and a password change also name the calling chief session (the
+``chief/thread`` request meta).
 stdout belongs to the MCP protocol.
 """
 
@@ -15,6 +16,7 @@ import asyncio
 import json
 import os
 import socket
+from pathlib import Path
 from typing import Any
 
 import bw_run
@@ -118,7 +120,8 @@ VAULT_RUN_WITH_SECRET_TOOL = types.Tool(
         "variable: its password, or a hidden custom field named by 'field'. The "
         "command refers to it as $VAR. Returns the exit code, stdout and stderr "
         "with the literal value replaced by [redacted]; encoded or split output "
-        "gets through, so do not print or transform it. The owner approves it on "
+        "gets through, so do not print or transform it. The command runs in your "
+        "shell sandbox, with a network. The owner approves it on "
         "a card; their 'always' covers only this item with this exact command, "
         "var and field. The command is killed after 120 s, and output is capped "
         "at 32 KiB per stream."
@@ -155,6 +158,10 @@ NO_BROKER = "error: the bitwarden broker is not running (no socket at {path})"
 NO_ANSWER = "error: the bitwarden broker did not answer"
 NO_SOCKET = "error: BW_BROKER_SOCKET is not set"
 NOT_STARTED = "error: the command could not start"
+NOT_BOXED = (
+    "error: the command was not run: chief's shell sandbox could not be built "
+    "around it, so the broker could not be kept out of its reach"
+)
 UNKNOWN_TOOL = "error: unknown tool {name}"
 
 
@@ -237,13 +244,19 @@ def build_server(socket_path: str | None) -> Server[Any, Any]:
             if name == VAULT_RUN_WITH_SECRET_TOOL.name and given.get("field"):
                 request["field"] = str(given["field"])
             request["session"] = thread
+        prefix: tuple[str, ...] = ()
+        if name == VAULT_RUN_WITH_SECRET_TOOL.name:
+            try:  # first: with no walls, the broker is not asked for the secret
+                prefix = bw_run.box(Path(socket_path), Path.cwd())
+            except Exception:  # whatever it is, the command does not run
+                return _result(NOT_BOXED, is_error=True)
         reply = await relay(socket_path, request)
         if reply.get("ok") is not True:
             return _result(str(reply.get("error", NO_ANSWER)), is_error=True)
         if reply.get("status") == "run":
             try:
                 outcome = await bw_run.run(
-                    reply["command"], reply["var"], reply["value"]
+                    reply["command"], reply["var"], reply["value"], prefix
                 )
             except (OSError, ValueError):  # its text could hold the value
                 return _result(NOT_STARTED, is_error=True)

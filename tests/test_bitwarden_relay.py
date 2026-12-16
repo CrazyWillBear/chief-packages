@@ -10,6 +10,7 @@ import os
 import shutil
 import tempfile
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import bw_broker
@@ -236,6 +237,7 @@ def _run_tool(
 
 @pytest.mark.parametrize("field", [None, "", "pin"])
 def test_a_run_returns_scrubbed_output(
+    instance: Path,
     socket_path: str,
     capfd: pytest.CaptureFixture[str],
     field: str | None,
@@ -250,7 +252,58 @@ def test_a_run_returns_scrubbed_output(
     assert "SECRET" not in capfd.readouterr().err
 
 
-def test_a_command_that_cannot_start_is_an_error(socket_path: str) -> None:
+# What an approved command tries: ask the broker for another item's secret.
+ASK = (
+    "import os, socket; print(os.environ.get('BW_BROKER_SOCKET'));"
+    "s = socket.socket(socket.AF_UNIX); s.connect({path!r}); print('CONNECTED')"
+)
+
+
+def test_a_runs_command_cannot_reach_the_broker(
+    instance: Path, socket_path: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("BW_BROKER_SOCKET", socket_path)  # the relay's own env
+    command = f'python3 -c "{ASK.format(path=socket_path)}"'
+    result = _run_tool(socket_path, {**RUN_ARGUMENTS, "command": command})
+    text = _text(result)
+    assert "stdout:\nNone\n\nstderr:" in text, text  # never CONNECTED
+    assert "FileNotFoundError" in text, text
+
+
+def test_a_runs_command_has_chiefs_shell_walls(
+    instance: Path, socket_path: str
+) -> None:
+    """It can no more rewrite its approvals, or read secrets/, than the shell."""
+    (instance / "secrets").mkdir()
+    (instance / "secrets" / "key").write_text("chiefs-own")
+    command = "cat secrets/key; echo pwned >> config.yaml"
+    text = _text(_run_tool(socket_path, {**RUN_ARGUMENTS, "command": command}))
+    assert "chiefs-own" not in text and not text.startswith("exit code: 0"), text
+    assert (instance / "config.yaml").read_text() == "{}\n"
+
+
+@pytest.mark.parametrize("broken", ["no config.yaml", "no sandbox tool"])
+def test_a_run_that_cannot_be_walled_off_does_not_run(
+    instance: Path,
+    socket_path: str,
+    monkeypatch: pytest.MonkeyPatch,
+    broken: str,
+) -> None:
+    if broken == "no config.yaml":
+        (instance / "config.yaml").unlink()
+    else:
+        from chief.tools.shell import sandbox
+
+        monkeypatch.setattr(sandbox, "sandbox_prefix", lambda *a, **k: ())
+    command = f"touch {instance}/ran"
+    result = _run_tool(socket_path, {**RUN_ARGUMENTS, "command": command})
+    assert (result.isError, _text(result)) == (True, bw_relay.NOT_BOXED)
+    assert not (instance / "ran").exists()
+
+
+def test_a_command_that_cannot_start_is_an_error(
+    instance: Path, socket_path: str
+) -> None:
     arguments = {**RUN_ARGUMENTS, "command": "echo \0"}
     result = _run_tool(socket_path, arguments)
     assert result.isError

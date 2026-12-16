@@ -136,3 +136,23 @@ def pytest_configure(config: pytest.Config) -> None:
 @pytest.fixture
 def core_available() -> bool:
     return CORE_AVAILABLE
+
+
+@pytest.fixture
+def instance(
+    core_available: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    """A chief instance as the cwd: the bitwarden relay runs a command in the box
+    of its shell."""
+    if not core_available:
+        pytest.skip("chief core not found")
+    from chief.tools.shell.sandbox import sandbox_prefix
+
+    if not sandbox_prefix([], network=True):
+        reason = "no sandbox tool (bwrap or sandbox-exec) on this box"
+        if _truthy(os.environ.get("BITWARDEN_E2E_REQUIRED")):
+            pytest.fail(reason)
+        pytest.skip(reason)
+    (tmp_path / "config.yaml").write_text("{}\n")
+    monkeypatch.chdir(tmp_path)
+    return tmp_path

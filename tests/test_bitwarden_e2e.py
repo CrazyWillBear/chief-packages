@@ -614,7 +614,9 @@ def _audit(workdir: Path) -> str:
 RAN = "exit code: 0\nstdout:\n[redacted]\n\nstderr:\n"
 
 
-def test_run_with_secret_scrubs_the_output(browser: Browser, workdir: Path) -> None:
+def test_run_with_secret_scrubs_the_output(
+    instance: Path, browser: Browser, workdir: Path
+) -> None:
     url = browser.url("/login")
 
     def call(arguments: dict[str, str]) -> tuple[bool, str]:
@@ -629,11 +631,9 @@ def test_run_with_secret_scrubs_the_output(browser: Browser, workdir: Path) -> N
 
 
 def test_a_carded_run_goes_through_the_real_gate(
-    core_available: bool, fill_broker: str, tmp_path: Path
+    instance: Path, fill_broker: str, tmp_path: Path
 ) -> None:
     """Chief's gate over the real relay and broker: the card, then the run."""
-    if not core_available:
-        pytest.skip("chief core not found")
     import chief_gate
     from chief.approvals import Approval
 

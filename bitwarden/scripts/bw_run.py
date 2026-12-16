@@ -1,9 +1,11 @@
 """Run chief's command with a secret in one environment variable.
 
-This is the relay's work, not the broker's: the command runs as chief. Only the
-literal value is scrubbed from what it prints; encoded, transformed or split
-output gets through, and chief can read its own child's environment. Nothing
-here is logged.
+This is the relay's work, not the broker's: the command runs as chief, inside
+chief's own shell sandbox with a network (:func:`box`). The broker asks the
+owner nothing, so a command that could reach its socket could use the whole
+vault with no card. Only the literal value is scrubbed from what it prints;
+encoded, transformed or split output gets through, and chief can read its own
+child's environment. Nothing here is logged.
 """
 
 from __future__ import annotations
@@ -12,6 +14,9 @@ import asyncio
 import contextlib
 import os
 import signal
+import sys
+from collections.abc import Sequence
+from pathlib import Path
 
 RUN_TIMEOUT_SECONDS = 120
 READ_CAP_BYTES = 1 << 20  # per stream
@@ -51,20 +56,59 @@ def _kill_group(pid: int) -> None:
         os.killpg(pid, signal.SIGKILL)
 
 
+def box(broker_socket: Path, root: Path) -> tuple[str, ...]:
+    """The argv prefix a run's command starts behind: the walls of the shell of
+    the chief instance at ``root``, with a network, and no way to the broker.
+
+    Raises if they cannot be built: a command is never run without them.
+    """
+    from chief.boot.walls import prepare_read_only
+    from chief.config.load import load_config
+    from chief.tools.shell.sandbox import blocked_dirs, sandbox_prefix
+
+    config_path = root / "config.yaml"
+    if not config_path.is_file():  # not an instance: its walls are unknown
+        raise FileNotFoundError(config_path)
+    config = load_config(config_path)
+    hidden = dict.fromkeys(
+        (
+            root / "secrets",
+            *blocked_dirs(config.shell_blocked_paths),
+            broker_socket.parent,  # even if config.yaml no longer lists it
+        )
+    )
+    sockets = [config.socket_path]
+    if sys.platform == "darwin":  # a hidden directory's socket still connects
+        sockets.append(broker_socket)
+    prefix = sandbox_prefix(
+        tuple(hidden),
+        sockets,
+        read_only=prepare_read_only(config, root),
+        network=True,
+    )
+    if not prefix:
+        raise OSError("no sandbox tool")
+    return prefix
+
+
 async def run(
     command: str,
     var: str,
     value: str,
+    prefix: Sequence[str] = (),
     timeout: float = RUN_TIMEOUT_SECONDS,
     read_cap: int = READ_CAP_BYTES,
     output_cap: int = OUTPUT_CAP_BYTES,
 ) -> str:
-    """Run ``command`` in ``/bin/sh`` with ``var`` set; its scrubbed outcome."""
+    """Run ``command`` in ``/bin/sh``, behind ``prefix``, with ``var`` set; its
+    scrubbed outcome."""
+    env = {k: v for k, v in os.environ.items() if k != "BW_BROKER_SOCKET"}
     proc = await asyncio.create_subprocess_exec(
+        *prefix,
         "/bin/sh",
         "-c",
         command,
-        env={**os.environ, var: value},
+        env={**env, var: value},
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,

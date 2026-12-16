@@ -19,8 +19,10 @@ The owner approves on chief's own approval cards.
   `browser_network_request`**: either one can read a password just typed into a page.
   Putting them back reopens that leak (chief-packages #40).
 - Install hides the broker's socket from chief's sandboxed shell (`shell.blocked_paths`),
-  so a command cannot ask the broker for a secret without a card. **On macOS** that does
-  not stop a shell you have granted network access from reaching the socket.
+  and an approved run's command starts in that same sandbox, so neither can ask the broker
+  for a secret without a card. **On macOS** that does not stop a shell you have granted
+  network access from reaching the socket. Other programs running as chief's user (another
+  MCP server, say) are not walled off: the broker asks nobody.
 - chief's OS user must have **no admin or sudo rights**, nor a group as good as root
   (`docker`, `disk` and the others below), or it could read the broker's files. On a
   single-user Mac that means your own account is not an admin, and you install from a
@@ -32,6 +34,9 @@ The owner approves on chief's own approval cards.
 - chief's core has per-tool approvals: `gate.always_scope` and `gate.always_ask`
   (chief #355). **Do not install on an older core**: it would read an "always" on one
   command as "always" for every command.
+- chief's shell sandbox works: `shell.sandbox` is not `false`, and on Linux `bwrap` is
+  installed. Without it chief's shell reaches the broker with no card, and on a box with no
+  sandbox tool `vault_run_with_secret` runs nothing.
 - `id -Gn` shows no `root`, `sudo`, `wheel`, `admin`, `disk`, `docker`, `lxd`, `incus`,
   `incus-admin` or `libvirt` (each is as good as root), and `sudo -n true` fails.
 - macOS, or Debian-family Linux with systemd. `python3` is 3.12 or later (so Debian 13 or
@@ -88,7 +93,10 @@ secret in the environment variable `var`.
 
 - The value is the item's password, or with `field` a custom field of type *hidden*.
 - The command runs as chief, through `/bin/sh -c`, in the relay's working directory,
-  outside chief's shell sandbox: read the command on the card.
+  inside chief's shell sandbox with a network: it cannot read `secrets/` or
+  `shell.blocked_paths` (`~/.ssh` among them), change what the shell cannot, or reach the
+  broker's socket. If the sandbox cannot be built, the command does not run. It can still
+  send the secret anywhere on the network: read the command on the card.
 - The command is killed, with its process group, after 120 s. Output is capped at 32 KiB per
   stream. The whole request, command included, must fit in 4 KiB.
 

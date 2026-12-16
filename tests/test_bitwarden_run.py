@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -101,3 +102,36 @@ def test_output_cut_while_the_secret_is_printed_leaks_no_part_of_it() -> None:
 def test_long_output_is_truncated_after_scrubbing() -> None:
     text = asyncio.run(bw_run.run('printf "ab$TOKEN"', "TOKEN", VALUE, output_cap=5))
     assert text == "exit code: 0\nstdout:\nab[re\n[output truncated]\nstderr:\n"
+
+
+def test_a_command_in_the_box_that_runs_too_long_is_killed(instance: Path) -> None:
+    prefix = bw_run.box(instance / "sock" / "broker.sock", instance)
+    started = time.monotonic()
+    text = asyncio.run(
+        bw_run.run("sleep 30 & sleep 30", "TOKEN", VALUE, prefix, timeout=0.5)
+    )
+    assert time.monotonic() - started < 10
+    assert text.startswith("timed out after 0.5s; killed\n")
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_the_box_hides_the_brokers_socket(
+    instance: Path, monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    """On macOS a hidden directory's socket still connects, so it is denied by
+    name too; on Linux naming a file inside a hidden directory stops bwrap."""
+    from chief.tools.shell import sandbox
+
+    built: dict[str, list[Path]] = {}
+
+    def prefix(hidden: list[Path], sockets: list[Path], **_: object) -> list[str]:
+        built.update(hidden=list(hidden), sockets=list(sockets))
+        return ["env"]
+
+    monkeypatch.setattr(sandbox, "sandbox_prefix", prefix)
+    monkeypatch.setattr(sys, "platform", platform)
+    broker = instance / "sock" / "broker.sock"
+    bw_run.box(broker, instance)
+    assert broker.parent in built["hidden"]
+    assert instance / "secrets" in built["hidden"]
+    assert (broker in built["sockets"]) is (platform == "darwin")
