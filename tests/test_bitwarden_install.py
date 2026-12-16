@@ -512,3 +512,25 @@ def test_the_root_install_takes_only_what_the_locks_hash() -> None:
     assert "--only-binary :all:" in pip
     (npm,) = [line for line in script.splitlines() if line.startswith("npm ")]
     assert npm.startswith("npm ci ") and "--ignore-scripts" in npm
+
+
+def test_no_broker_approval_code_remains() -> None:
+    """Approvals are chief's gate's now (#44): no page, PIN or Tailscale left."""
+    package = repo_root() / "bitwarden"
+    files = [
+        path
+        for path in package.rglob("*")
+        if path.is_file() and "__pycache__" not in path.parts
+    ]
+    assert not [path for path in files if path.name.startswith("bw_approval")]
+    gone = re.compile(
+        r"tailscale|approval-url|approval_url|approval-port|set-pin|bw_approval", re.I
+    )
+    # ``data/`` is the Public Suffix List, verbatim: it names Tailscale's domains.
+    left = [
+        str(path.relative_to(package))
+        for path in files
+        if path.relative_to(package).parts[0] not in ("docs", "data")
+        and gone.search(path.read_text(errors="replace"))
+    ]
+    assert left == []
