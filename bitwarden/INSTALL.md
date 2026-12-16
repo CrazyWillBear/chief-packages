@@ -101,8 +101,9 @@ secret in the environment variable `var`.
   instance root (`BW_CHIEF_ROOT`) and any `CHIEF_*` path override. **After changing a
   `CHIEF_*` path override or moving the instance, run `install.sh` again** from chief's
   shell, then `restart`. A run is refused when chief's owner socket, approvals or audit
-  log are not where those paths say, but a moved classifiers, skills, agents or packages
-  directory alone is not noticed.
+  log are not where those paths say, or the running chief does not hold the data
+  directory they name, but a moved classifiers, skills, agents or packages directory
+  alone is not noticed.
 - The command is killed, with its process group, after 120 s. Output is capped at 32 KiB per
   stream. The whole request, command included, must fit in 4 KiB.
 

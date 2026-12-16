@@ -282,7 +282,9 @@ def test_a_runs_command_has_chiefs_shell_walls(
     assert (instance / "config.yaml").read_text() == "{}\n"
 
 
-@pytest.mark.parametrize("broken", ["no owner socket", "no root", "an override"])
+@pytest.mark.parametrize(
+    "broken", ["no owner socket", "no root", "an override", "a moved data dir"]
+)
 def test_a_run_with_mismatched_walls_does_not_run(
     instance: Path,
     socket_path: str,
@@ -294,6 +296,10 @@ def test_a_run_with_mismatched_walls_does_not_run(
         (instance / "data" / "chief.sock").unlink()
     elif broken == "no root":
         monkeypatch.delenv("BW_CHIEF_ROOT")
+    elif broken == "a moved data dir":  # the old one's lock file is left, unheld
+        lock = instance / "data" / "chief.lock"
+        lock.unlink()
+        lock.touch()
     else:  # set since install, as far as the relay knows
         monkeypatch.setenv("CHIEF_DB_PATH", str(instance / "other" / "chief.db"))
     vault = FakeVault()
