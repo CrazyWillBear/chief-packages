@@ -24,6 +24,9 @@ so it deletes the local tokens and tells the owner exactly how to finish.
      install — the `mcp_google-workspace_*` read names). Leave any unrelated
      entries. With the server gone these names resolve to nothing, but leaving
      them is stale config.
+   - Remove the `mcp_google-workspace_send_gmail_message` entry from
+     `gate.always_scope`, and any saved `gate.approved` rule that starts with
+     `mcp_google-workspace_` (an owner's "always" on a send is one).
    - Deregister the package: `uv run python -m chief.registry_apply
      google-workspace --remove`. This drops the `google-workspace` entry from
      `data/installed.yaml`, so the boot loader stops loading its `post_tool`
