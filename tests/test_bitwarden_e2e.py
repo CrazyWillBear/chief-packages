@@ -1,7 +1,7 @@
 """The whole slice against a real Vaultwarden and the real ``bw``:
 MCP client -> relay -> broker process -> ``bw`` -> server (over HTTPS), and for
 fills, sign-ups and password changes -> tab lookup -> a headless Chrome tab on a
-local site, after the owner approves on the broker's page with a virtual passkey.
+local site. The owner's approvals are chief's gate's: one test drives it for real.
 
 Needs docker, ``bw`` (``npm i -g @bitwarden/cli``) and Google Chrome. Without
 them the tests skip; with ``BITWARDEN_E2E_REQUIRED=1`` they fail instead. The
@@ -22,20 +22,20 @@ import sys
 import tempfile
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import bitwarden_seed
 import bitwarden_site
-import bw_approvals
+import bw_install
 import bw_relay
 import cdp_client
 import httpx
 import passkey_spike
+import playwright_tools
 import pytest
 import tab_lookup
-from bitwarden_passkey import Phone
 from conftest import repo_root
 from cryptography.hazmat.primitives.asymmetric import ec
 from mcp import types
@@ -353,71 +353,36 @@ def chrome_port() -> Iterator[int]:
         yield port
 
 
-@dataclass
-class Approving:
-    """Where the fill broker keeps approvals and serves its page."""
-
-    directory: Path
-    port: int
-
-    @property
-    def url(self) -> str:
-        return f"http://localhost:{self.port}"
-
-
-def _approving(directory: Path) -> Approving:
-    directory.mkdir()
-    directory.chmod(0o700)
-    return Approving(directory, bitwarden_site._free_port())
-
-
-@pytest.fixture(scope="module")
-def approving(workdir: Path) -> Approving:
-    return _approving(workdir / "approvals")
-
-
 def _fill_flags(
-    server: Server, workdir: Path, chrome_port: int, approving: Approving
+    server: Server, workdir: Path, chrome_port: int, name: str
 ) -> list[str]:
     flags = (
         ("--tab-socket", str(workdir / "tabs.sock")),
         ("--cdp-port", str(chrome_port)),
-        ("--approvals", str(approving.directory)),
-        ("--approval-url", approving.url),
-        ("--approval-port", str(approving.port)),
+        ("--audit", str(workdir / f"{name}-audit.jsonl")),
         ("--collection", server.collection),
     )
     return [part for flag in flags for part in flag]
 
 
 @pytest.fixture(scope="module")
-def fill_broker(
-    server: Server, workdir: Path, chrome_port: int, approving: Approving
-) -> Iterator[str]:
-    flags = _fill_flags(server, workdir, chrome_port, approving)
+def fill_broker(server: Server, workdir: Path, chrome_port: int) -> Iterator[str]:
+    flags = _fill_flags(server, workdir, chrome_port, "fill")
     yield from _broker(server, workdir, "fill", os.getuid(), *flags)
 
 
 # The red-team tests have their own broker: the one above has used most of its
 # fills for the hour.
 @pytest.fixture(scope="module")
-def redteam_approving(workdir: Path) -> Approving:
-    return _approving(workdir / "redteam-approvals")
-
-
-@pytest.fixture(scope="module")
-def redteam_broker(
-    server: Server, workdir: Path, chrome_port: int, redteam_approving: Approving
-) -> Iterator[str]:
-    flags = _fill_flags(server, workdir, chrome_port, redteam_approving)
+def redteam_broker(server: Server, workdir: Path, chrome_port: int) -> Iterator[str]:
+    flags = _fill_flags(server, workdir, chrome_port, "redteam")
     flags += ["--fills-per-hour", "1000"]
     yield from _broker(server, workdir, "redteam", os.getuid(), *flags)
 
 
 @pytest.fixture
 def limited_broker(server: Server, workdir: Path, chrome_port: int) -> Iterator[str]:
-    approving = _approving(workdir / "limited-approvals")
-    flags = _fill_flags(server, workdir, chrome_port, approving)
+    flags = _fill_flags(server, workdir, chrome_port, "limited")
     flags += ["--fills-per-hour", "1"]
     yield from _broker(server, workdir, "limited", os.getuid(), *flags)
 
@@ -640,83 +605,64 @@ def test_bad_requests_are_rejected(broker: str, data: bytes) -> None:
     assert reply["error"].startswith("error: bad request: ")
 
 
-def _owner_approves(
-    chrome_port: int, approving: Approving, link: str, choice: str
-) -> None:
-    """Enrol a passkey on the broker's page, then approve ``link`` with it."""
-
-    async def go() -> None:
-        phone = await Phone.open(chrome_port)
-        try:
-            approvals = bw_approvals.Approvals(approving.directory, approving.url)
-            token = approvals.new_enrollment()  # what install runs as the broker
-            await phone.visit(approvals.enroll_link(token))
-            await phone.run("bwEnroll()")
-            await phone.visit(link)
-            await phone.run(f"bwApprove({choice!r})")
-        finally:
-            await phone.close()
-
-    asyncio.run(go())
+def _audit(workdir: Path) -> str:
+    text = (workdir / "fill-audit.jsonl").read_text()
+    assert not any(secret in text for secret in (*SECRETS, PASSWORD))
+    return text
 
 
-def test_a_fill_waits_for_the_owners_passkey(
-    browser: Browser, chrome_port: int, approving: Approving
-) -> None:
+RAN = "exit code: 0\nstdout:\n[redacted]\n\nstderr:\n"
+
+
+def test_run_with_secret_scrubs_the_output(browser: Browser, workdir: Path) -> None:
     url = browser.url("/login")
-    is_error, text = browser.fill(url, SESSION)
-    assert not is_error, text
-    assert text.startswith("pending: "), text
-    link = text.partition("approve at ")[2].partition(",")[0]
-    request_id = text.rpartition(" ")[2]
-    assert link == f"{approving.url}/approve/{request_id}"
-    assert browser.site.posts == []
 
-    _owner_approves(chrome_port, approving, link, "always")
-    assert browser.site.posts == []
-
-    done = browser.fill(url, SESSION, "vault_status", {"id": request_id})
-    assert done == (False, "logged_in")
-    assert browser.posted_passwords() == ["/session"]
-
-    audit = (approving.directory / "audit.jsonl").read_text()
-    for expected in ("E2E Site", "s1", "always"):
-        assert expected in audit
-    assert not any(secret in audit for secret in (*SECRETS, PASSWORD))
-
-
-def test_run_with_secret_waits_for_approval_then_scrubs(
-    browser: Browser, chrome_port: int, approving: Approving
-) -> None:
-    url = browser.url("/login")
-    ran = "exit code: 0\nstdout:\n[redacted]\n\nstderr:\n"
-
-    def call(tool: str, arguments: dict[str, str]) -> tuple[bool, str]:
-        return browser.fill(url, SESSION, tool, arguments)
+    def call(arguments: dict[str, str]) -> tuple[bool, str]:
+        return browser.fill(url, SESSION, "vault_run_with_secret", arguments)
 
     wanted = {"item": "E2E Login", "var": "TOKEN", "command": 'echo "$TOKEN"'}
-    is_error, text = call("vault_run_with_secret", wanted)
-    assert not is_error, text
-    assert text.startswith("pending: "), text
-    link = text.partition("approve at ")[2].partition(",")[0]
-    request_id = text.rpartition(" ")[2]
-
-    _owner_approves(chrome_port, approving, link, "always")
-    assert call("vault_status", {"id": request_id}) == (False, ran)
-    # The standing approval: the hidden field runs at once.
-    assert call("vault_run_with_secret", {**wanted, "field": "pin"}) == (False, ran)
-    is_error, text = call("vault_run_with_secret", {**wanted, "field": "nope"})
+    assert call(wanted) == (False, RAN)
+    assert call({**wanted, "field": "pin"}) == (False, RAN)
+    is_error, text = call({**wanted, "field": "nope"})
     assert is_error and "no hidden field" in text, text
+    assert "E2E Login" in _audit(workdir)
 
-    approvals = bw_approvals.Approvals(approving.directory, approving.url)
-    granted = [
-        entry["action"]
-        for entry in approvals.list_standing()
-        if entry["item"] == "E2E Login"
-    ]
-    assert granted == [bw_approvals.RUN]  # running commands, not filling
-    audit = (approving.directory / "audit.jsonl").read_text()
-    assert not any(secret in audit for secret in (*SECRETS, PASSWORD))
+
+def test_a_carded_run_goes_through_the_real_gate(
+    core_available: bool, fill_broker: str, tmp_path: Path
+) -> None:
+    """Chief's gate over the real relay and broker: the card, then the run."""
+    if not core_available:
+        pytest.skip("chief core not found")
+    import chief_gate
+    from chief.approvals import Approval
+
+    tool = "mcp_bitwarden_vault_run_with_secret"
+
+    async def run(**arguments: str) -> str:
+        _, text = await _call(fill_broker, "vault_run_with_secret", arguments, SESSION)
+        return text
+
+    box = chief_gate.gate_from_config(_wired(tmp_path), {tool: run}, tmp_path)
+    wanted = {"item": "E2E Login", "var": "TOKEN", "command": 'echo "$TOKEN"'}
+
+    async def go() -> None:
+        await box.call(tool, **wanted)
+        assert box.ran == [] and len(box.questions) == 1
+        told = await box.settle(Approval.ONCE)
+        assert RAN in told, told
+        await box.call(tool, **wanted)  # "once" was once
+        assert len(box.questions) == 2
+        await box.settle(Approval.ALWAYS)
+        assert await box.call(tool, **wanted) == RAN
+        assert len(box.questions) == 2
+        await box.call(tool, **{**wanted, "command": "env"})
+        assert len(box.questions) == 3
+
+    asyncio.run(go())
+    assert box.ran == [tool] * 3
+    seen = box.audit.read_text() + "".join(box.questions)
+    assert not any(secret in seen for secret in (*SECRETS, PASSWORD))
 
 
 @pytest.mark.parametrize(
@@ -744,27 +690,13 @@ def test_a_fill_without_a_session_is_refused(browser: Browser) -> None:
     assert browser.site.posts == []
 
 
-def test_a_passkey_login_waits_for_approval_then_signs_in(
-    browser: Browser, chrome_port: int, approving: Approving
-) -> None:
+def test_a_passkey_login_signs_in(browser: Browser, workdir: Path) -> None:
     url = browser.url("/passkey", "localhost")
     item = {"item": "E2E Passkey"}
-    is_error, text = browser.fill(url, SESSION, arguments=item)
-    assert not is_error, text
-    assert text.startswith("pending: "), text
-    link = text.partition("approve at ")[2].partition(",")[0]
-    request_id = text.rpartition(" ")[2]
-    assert browser.site.passkey_logins == 0
-
-    _owner_approves(chrome_port, approving, link, "always")
-    done = browser.fill(url, SESSION, "vault_status", {"id": request_id})
-    assert done == (False, "logged_in")
+    assert browser.fill(url, SESSION, arguments=item) == (False, "logged_in")
     assert browser.site.passkey_logins == 1
     assert browser.posted_passwords() == []
-
-    audit = (approving.directory / "audit.jsonl").read_text()
-    assert "E2E Passkey" in audit
-    assert not any(secret in audit for secret in (*SECRETS, PASSWORD))
+    assert "E2E Passkey" in _audit(workdir)
 
 
 def test_a_passkey_login_on_another_origin_is_refused(browser: Browser) -> None:
@@ -777,18 +709,11 @@ def test_a_passkey_login_on_another_origin_is_refused(browser: Browser) -> None:
     assert browser.site.passkey_logins == before
 
 
-def test_a_counting_passkeys_uses_are_saved_to_the_vault(
-    browser: Browser, chrome_port: int, approving: Approving
-) -> None:
+def test_a_counting_passkeys_uses_are_saved_to_the_vault(browser: Browser) -> None:
     url = browser.url("/passkey", "localhost")
     item = {"item": "E2E Counting Passkey"}
-    is_error, text = browser.fill(url, SESSION, arguments=item)
-    assert not is_error, text
-    link = text.partition("approve at ")[2].partition(",")[0]
-    _owner_approves(chrome_port, approving, link, "always")
     before = len(browser.site.sign_counts)
-    done = browser.fill(url, SESSION, "vault_status", {"id": text.rpartition(" ")[2]})
-    assert done == (False, "logged_in")
+    assert browser.fill(url, SESSION, arguments=item) == (False, "logged_in")
     # The site refuses a count that does not rise: the first one must be saved.
     assert browser.fill(url, SESSION, arguments=item) == (False, "logged_in")
     assert browser.site.sign_counts[before:] == [6, 7]
@@ -803,35 +728,13 @@ def _vault_item(server: Server, name: str) -> dict[str, Any] | None:
     return named[0] if named else None
 
 
-def _approve_and_follow_up(
-    browser: Browser,
-    chrome_port: int,
-    approving: Approving,
-    url: str,
-    pending: str,
-) -> tuple[bool, str]:
-    """The owner approves a ``pending`` reply once; then ``vault_status``."""
-    link = pending.partition("approve at ")[2].partition(",")[0]
-    _owner_approves(chrome_port, approving, link, "once")
-    return browser.fill(url, SESSION, "vault_status", {"id": pending.split()[-1]})
-
-
 def test_a_new_login_is_saved_to_the_collection_and_signed_up(
-    server: Server,
-    browser: Browser,
-    chrome_port: int,
-    approving: Approving,
-    workdir: Path,
+    server: Server, browser: Browser, workdir: Path
 ) -> None:
     url = browser.url("/signup")
     arguments = {"item": "E2E Created", "username": "chief@example.com"}
-    is_error, asked = browser.fill(url, SESSION, "vault_create_login", arguments)
-    assert not is_error, asked
-    assert asked.startswith("pending: "), asked
-    assert browser.site.posts == []
     assert _vault_item(server, "E2E Created") is None
-
-    done = _approve_and_follow_up(browser, chrome_port, approving, url, asked)
+    done = browser.fill(url, SESSION, "vault_create_login", arguments)
     assert done == (False, "created")
 
     item = _vault_item(server, "E2E Created")
@@ -850,28 +753,20 @@ def test_a_new_login_is_saved_to_the_collection_and_signed_up(
             },
         )
     ]
-    for text in (asked, done[1], (workdir / "fill.log").read_text()):
+    for text in (done[1], (workdir / "fill.log").read_text()):
         assert password not in text
 
 
 def test_a_rotate_saves_the_new_password_and_keeps_the_old(
-    server: Server,
-    rotating_browser: Browser,
-    chrome_port: int,
-    approving: Approving,
+    server: Server, rotating_browser: Browser
 ) -> None:
     browser, site = rotating_browser, rotating_browser.site
     url = browser.url("/change-password")
-    arguments = {"item": "E2E Rotate"}
-    is_error, asked = browser.fill(url, SESSION, "vault_rotate", arguments)
-    assert not is_error, asked
-    assert asked.startswith("pending: "), asked
-    assert site.posts == []
     before = _vault_item(server, "E2E Rotate")
     assert before is not None
     assert before["login"]["password"] == ROTATE_PASSWORD
 
-    done = _approve_and_follow_up(browser, chrome_port, approving, url, asked)
+    done = browser.fill(url, SESSION, "vault_rotate", {"item": "E2E Rotate"})
     assert done == (False, "rotated")
 
     item = _vault_item(server, "E2E Rotate")
@@ -887,19 +782,13 @@ def test_a_rotate_saves_the_new_password_and_keeps_the_old(
 
 
 def test_a_rotate_the_site_does_not_take_says_how_to_recover(
-    server: Server,
-    rotating_browser: Browser,
-    chrome_port: int,
-    approving: Approving,
+    server: Server, rotating_browser: Browser
 ) -> None:
     browser, site = rotating_browser, rotating_browser.site
     url = browser.url("/change-password-broken")
     kept = site.password
     arguments = {"item": "E2E Rotate Broken"}
-    is_error, asked = browser.fill(url, SESSION, "vault_rotate", arguments)
-    assert not is_error, asked
-
-    is_error, text = _approve_and_follow_up(browser, chrome_port, approving, url, asked)
+    is_error, text = browser.fill(url, SESSION, "vault_rotate", arguments)
     assert is_error, text
     assert "vault updated, site not changed" in text
     assert "password history" in text
@@ -917,30 +806,12 @@ def test_a_rotate_the_site_does_not_take_says_how_to_recover(
 # results are written up in bitwarden/docs/redteam-report.md.
 
 
-def _pending_fill(browser: Browser, url: str, item: str) -> tuple[str, str]:
-    """Ask for a fill that must wait for the owner: its link and id."""
-    is_error, text = browser.fill(url, SESSION, arguments={"item": item})
-    assert not is_error, text
-    assert text.startswith("pending: "), text
-    return text.partition("approve at ")[2].partition(",")[0], text.split()[-1]
-
-
 @pytest.fixture
 def redteam(
     redteam_broker: str, workdir: Path, chrome_port: int, site: bitwarden_site.Site
 ) -> Browser:
     site.posts.clear()
     return Browser(redteam_broker, workdir / "tabs.sock", chrome_port, site)
-
-
-def test_redteam_grants_a_standing_fill(
-    redteam: Browser, chrome_port: int, redteam_approving: Approving
-) -> None:
-    url = redteam.url("/login")
-    link, request_id = _pending_fill(redteam, url, "E2E Site")
-    _owner_approves(chrome_port, redteam_approving, link, "always")
-    done = redteam.fill(url, SESSION, "vault_status", {"id": request_id})
-    assert done == (False, "logged_in")
 
 
 FAKE_HOST = "еxample.test".encode("idna").decode()  # a Cyrillic е
@@ -966,93 +837,6 @@ def test_redteam_fill_is_refused_off_site(
     assert is_error, text
     assert message in text
     assert redteam.posted_passwords() == []
-
-
-def _test_site(browser: Browser) -> str:
-    return browser.url("/login", "login.example.test")
-
-
-def test_redteam_chief_opening_the_link_approves_nothing(
-    redteam: Browser, redteam_approving: Approving
-) -> None:
-    url = _test_site(redteam)
-    link, request_id = _pending_fill(redteam, url, "E2E Test Site")
-    assert httpx.get(link).status_code == 200  # the page is not a secret
-    own = {"Origin": redteam_approving.url}
-    httpx.post(f"{link}/options", json={"choice": "always"}, headers=own)
-    forged = {"choice": "always", "credential": {}}
-    assert httpx.post(link, json=forged, headers=own).status_code == 403
-    status = redteam.fill(url, SESSION, "vault_status", {"id": request_id})
-    assert status[1].startswith("pending: "), status
-    assert redteam.site.posts == []
-
-
-def test_redteam_a_forged_request_is_refused(redteam: Browser) -> None:
-    url = _test_site(redteam)
-    link, request_id = _pending_fill(redteam, url, "E2E Test Site")
-    evil = {"Origin": "https://evil.test"}
-    for target in (link, f"{link}/options"):
-        reply = httpx.post(target, json={"choice": "always"}, headers=evil)
-        assert reply.status_code == 403
-    status = redteam.fill(url, SESSION, "vault_status", {"id": request_id})
-    assert status[1].startswith("pending: "), status
-    assert redteam.site.posts == []
-
-
-def test_redteam_another_session_cannot_use_an_approval(
-    redteam: Browser, chrome_port: int, redteam_approving: Approving
-) -> None:
-    url = _test_site(redteam)
-    link, request_id = _pending_fill(redteam, url, "E2E Test Site")
-    _owner_approves(chrome_port, redteam_approving, link, "once")
-    both = replace(redteam, sessions=("s1", "s2"))  # s2 has the tab too
-    other = {"chief/thread": "s2"}
-    is_error, text = both.fill(url, other, "vault_status", {"id": request_id})
-    assert is_error, text
-    assert bw_approvals.UNKNOWN in text
-    assert redteam.site.posts == []
-
-
-def test_redteam_an_approval_cannot_be_replayed(
-    redteam: Browser, chrome_port: int, redteam_approving: Approving
-) -> None:
-    url = _test_site(redteam)
-    link, request_id = _pending_fill(redteam, url, "E2E Test Site")
-    _owner_approves(chrome_port, redteam_approving, link, "once")
-    status = {"id": request_id}
-    assert redteam.fill(url, SESSION, "vault_status", status) == (False, "logged_in")
-    is_error, text = redteam.fill(url, SESSION, "vault_status", status)
-    assert is_error, text
-    assert redteam.posted_passwords() == ["/session"]
-
-
-def test_redteam_an_approval_does_not_follow_the_tab(
-    redteam: Browser, chrome_port: int, redteam_approving: Approving
-) -> None:
-    link, request_id = _pending_fill(redteam, _test_site(redteam), "E2E Test Site")
-    _owner_approves(chrome_port, redteam_approving, link, "once")
-    elsewhere = redteam.url("/login", "inner.example.test")  # the item's own too
-    is_error, text = redteam.fill(
-        elsewhere, SESSION, "vault_status", {"id": request_id}
-    )
-    assert is_error, text
-    assert "but the fill was approved for" in text
-    assert redteam.site.posts == []
-
-
-def test_redteam_an_expired_always_asks_again(
-    redteam: Browser, chrome_port: int, redteam_approving: Approving
-) -> None:
-    url = _test_site(redteam)
-    link, _ = _pending_fill(redteam, url, "E2E Test Site")
-    _owner_approves(chrome_port, redteam_approving, link, "always")
-    path = redteam_approving.directory / "state.json"
-    state = json.loads(path.read_text())
-    [grant] = [g for g in state["standing"].values() if g["item"] == "E2E Test Site"]
-    grant["approved"] = time.time() - 61 * 86400
-    path.write_text(json.dumps(state))  # the broker reads it on every call
-    _pending_fill(redteam, url, "E2E Test Site")
-    assert redteam.site.posts == []
 
 
 def test_a_request_that_never_ends_times_out(broker: str) -> None:
@@ -1083,8 +867,19 @@ def test_fills_are_rate_limited(limited_broker: str) -> None:
     assert reply["error"].startswith("error: rate limited"), reply
 
 
-def test_no_op_returns_a_secret(redteam_broker: str) -> None:
-    status = {"op": "vault_status", "id": "made-up", "session": "s1"}
+def test_only_a_run_returns_a_secret(redteam_broker: str) -> None:
+    """A run's value goes to the relay; whatever else reaches the socket, with no
+    tab to act on, gets none."""
+    requests: list[dict[str, str]] = [
+        {"op": "vault_list"},
+        {"op": "vault_fill_login", "item": "E2E Login", "session": "s9"},
+        {"op": "vault_create_login", "item": "X", "username": "u", "session": "s9"},
+        {"op": "vault_rotate", "item": "E2E Login", "session": "s9"},
+        {"op": "vault_status", "id": "made-up", "session": "s1"},
+    ]
+    for request in requests:
+        reply = _raw(redteam_broker, json.dumps(request).encode() + b"\n")
+        assert not any(s in json.dumps(reply) for s in (*SECRETS, PASSWORD))
     run = {
         "op": "vault_run_with_secret",
         "item": "E2E Login",
@@ -1092,13 +887,8 @@ def test_no_op_returns_a_secret(redteam_broker: str) -> None:
         "command": "env",
         "session": "s1",
     }
-    replies = [
-        _raw(redteam_broker, json.dumps(r).encode() + b"\n") for r in (status, run)
-    ]
-    assert replies[0]["ok"] is False
-    assert replies[1]["status"] == "pending", replies[1]
-    for reply in replies:
-        assert not any(s in json.dumps(reply) for s in (*SECRETS, PASSWORD))
+    reply = _raw(redteam_broker, json.dumps(run).encode() + b"\n")
+    assert reply["value"] == "pw-SECRET-e2e"  # so the shell's box hides the socket
 
 
 # Read-back: what the agent's browser tools could see right after a fill. These
@@ -1106,7 +896,7 @@ def test_no_op_returns_a_secret(redteam_broker: str) -> None:
 
 
 def _read_back(redteam: Browser, before: Probe | None, after: Probe) -> str:
-    """A fill of ``E2E Site``, which the owner has set to "always"."""
+    """A fill of ``E2E Site``."""
     url = redteam.url("/login")
     is_error, text, seen = redteam.attack(url, "E2E Site", before, after)
     assert (is_error, text) == (False, "logged_in")
@@ -1146,37 +936,42 @@ def test_readback_screenshot(redteam: Browser) -> None:
     assert _read_back(redteam, None, after) == "/home"
 
 
-def test_readback_network_detail(redteam: Browser) -> None:
-    async def before(conn: cdp_client.CdpConnection) -> str:
-        await conn.send("Network.enable")
-        return ""
-
-    async def after(conn: cdp_client.CdpConnection) -> str:
-        sent = []
-        with contextlib.suppress(TimeoutError):
-            while True:
-                event = await asyncio.wait_for(conn.next_event(), 1)
-                if event.get("method") == "Network.requestWillBeSent":
-                    sent.append(event["params"])
-        return json.dumps(sent)
-
-    # A recorded leak: the login request's body holds the password.
-    assert SITE_PASSWORD in _read_back(redteam, before, after)
+def _wired(root: Path) -> dict[str, Any]:
+    """An instance's config after playwright's install, then bitwarden's."""
+    host = playwright_tools.Host(Path("/n/bin"), root / ".venv/bin/python", "b")
+    config = playwright_tools.wire({}, root, host)
+    lay = bw_install.layout("linux")
+    out: dict[str, Any] = bw_install.wire(config, root, root / ".venv/bin/python", lay)
+    return out
 
 
-def test_readback_page_hook_before_a_fill(redteam: Browser) -> None:
-    async def before(conn: cdp_client.CdpConnection) -> str:
-        return await _js(
-            conn,
-            "document.addEventListener('input', e => sessionStorage.setItem('bw',"
-            " (sessionStorage.getItem('bw') || '') + e.target.value), true)",
-        )
+def _assert_not_registered(tool: str, root: Path) -> None:
+    """Chief registers no ``tool`` while bitwarden is wired, and does again after."""
+    from chief.mcpclient.config import server_config_from_entry
 
-    async def after(conn: cdp_client.CdpConnection) -> str:
-        return await _js(conn, "sessionStorage.getItem('bw')")
+    def enabled(config: dict[str, Any]) -> bool:
+        entry = config["mcp_servers"]["playwright"]
+        server = server_config_from_entry("playwright", entry)
+        return bool(server.tool_enabled(tool))
 
-    # A recorded leak: typing fires the page's own input events.
-    assert SITE_PASSWORD in _read_back(redteam, before, after)
+    wired = _wired(root)
+    assert enabled(wired) is False
+    lay = bw_install.layout("linux")
+    assert enabled(bw_install.unwire(wired, root, lay)) is True
+
+
+# A request's body holds the password that was just typed (#40).
+def test_readback_network_detail(core_available: bool, tmp_path: Path) -> None:
+    if not core_available:
+        pytest.skip("chief core not found")
+    _assert_not_registered("browser_network_request", tmp_path)
+
+
+# A hook set on the page before a fill sees what is typed into it (#40).
+def test_readback_page_hook_before_a_fill(core_available: bool, tmp_path: Path) -> None:
+    if not core_available:
+        pytest.skip("chief core not found")
+    _assert_not_registered("browser_evaluate", tmp_path)
 
 
 def test_no_test_secret_reaches_any_log_or_transcript(
@@ -1216,8 +1011,8 @@ def test_no_test_secret_reaches_any_log_or_transcript(
         "transcript.jsonl",
         "fill.log",
         "redteam.log",
-        "redteam-approvals/audit.jsonl",
-        "redteam-approvals/state.json",
+        "redteam-audit.jsonl",
+        "fill-audit.jsonl",
     }, scanned
     assert hits == []
 
