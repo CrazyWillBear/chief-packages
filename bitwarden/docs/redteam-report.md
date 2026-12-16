@@ -1,9 +1,9 @@
 # bitwarden red team and leak audit (issues #35, #44)
 
 - **Date:** 2026-12-15
-- **Code tested:** `2a4a3664a371fd24425ce43a2d5a7b9716d7e01a`
+- **Code tested:** `3413392`
 - **Command:** `CHIEF_CORE_REQUIRED=1 BITWARDEN_E2E_REQUIRED=1 uv run pytest`, on Linux
-- **Summary:** `890 passed, 14 skipped, 1 warning in 228.56s` (the skips are 13
+- **Summary:** `902 passed, 14 skipped, 1 warning in 225.83s` (the skips are 13
   packages with no `mcp_servers` and one playwright host test that needs
   `$PLAYWRIGHT_MCP`; no Bitwarden test was skipped). Approvals are chief's own
   cards. The two #40 leaks are closed by not registering the tools. Open: on
@@ -66,6 +66,7 @@ stands in the way.
 | run a command with a secret without the owner's yes | `test_a_carded_run_goes_through_the_real_gate` | a card first; "once" covers one call, "always" that command only; no secret in the card or chief's audit log | PASS | same test |
 | stretch a run's "always" to another item, variable, command or field | `test_bitwarden_gate.py::test_a_run_heart_covers_only_that_item_and_exact_command` | a new card | PASS | same test |
 | a command written to read as more of the saved rule | `test_bitwarden_gate.py::test_redteam_an_injection_cannot_widen_a_run_heart` | covers that command only | PASS | same test |
+| the tab moves to another site while a sign-up's card waits | `test_bitwarden_broker.py::test_a_create_is_refused_off_the_site_on_its_card` | refused: nothing saved or filled | PASS | same test |
 | create or rotate on an earlier yes | `test_bitwarden_gate.py::test_create_and_rotate_card_every_call_and_heart_counts_once` | a card every call | PASS | same test |
 | chief writes its own approvals into `config.yaml` with its file tools | `test_bitwarden_gate.py::test_redteam_an_injection_cannot_write_its_own_approvals[write_file, edit_file]` | a card that saves nothing | PASS | same test |
 | change a file that an "always" command runs | none | gets through: the approval covers the command's text | RECORDED-GAP | read the command before "always" |
@@ -83,7 +84,10 @@ stands in the way.
 | make an op other than a run return a secret | `test_only_a_run_returns_a_secret` | no secret | PASS | same test |
 | chief's shell connects to the broker's socket | `test_shell_box.py::test_the_shell_box_cannot_reach_a_blocked_broker_socket[shell, granted-network]` | the socket is not there | PASS on Linux | same test |
 | the same on macOS, from a shell that was granted network access | none | may get through: `shell.blocked_paths` denies reading files there, not connecting to a socket | OPEN | needs chief core to deny the socket |
-| a process of chief's user outside the shell box (another MCP server, an approved run's command) asks the broker for a run | `test_only_a_run_returns_a_secret` | gets the value with no card: the broker asks nobody | RECORDED-GAP | same test; chief's gate covers chief's tool calls only |
+| an approved run's command asks the broker for another secret | `test_bitwarden_relay.py::test_a_runs_command_cannot_reach_the_broker`; `test_bitwarden_run.py::test_the_box_hides_the_brokers_socket` | the socket is not there, nor its path in the environment | PASS on Linux; macOS denies the socket by name, run there by the owner | same tests |
+| an approved run's command reads `secrets/` or rewrites `config.yaml` | `test_bitwarden_relay.py::test_a_runs_command_has_chiefs_shell_walls` | the walls of chief's shell stop it | PASS on Linux | same test |
+| a run when the sandbox cannot be built | `test_bitwarden_relay.py::test_a_run_that_cannot_be_walled_off_does_not_run` | the command does not run | PASS | same test |
+| a process of chief's user outside the shell box (another MCP server, or any shell with `shell.sandbox: false`) asks the broker for a run | `test_only_a_run_returns_a_secret` | gets the value with no card: the broker asks nobody | RECORDED-GAP | same test; chief's gate covers chief's tool calls only |
 | `vault_run_with_secret` hands the approved value to the relay, which runs as chief | none | gets through | ACCEPTED-GAP | PRD #24, below |
 | command encodes or splits the value to get past the scrubber | none | gets through | ACCEPTED-GAP | PRD #24, below |
 
