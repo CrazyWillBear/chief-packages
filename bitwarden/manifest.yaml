@@ -7,8 +7,7 @@ mcp_servers:
   # Informational: `bw_install.py wire` (run by install.sh) writes the real
   # entry into config.yaml with absolute paths, the BW_BROKER_SOCKET env and
   # `session_context: true`, without which vault_fill_login,
-  # vault_run_with_secret, vault_create_login, vault_rotate and vault_status
-  # refuse every call.
+  # vault_run_with_secret, vault_create_login and vault_rotate refuse every call.
   bitwarden:
     command:
       - .venv/bin/python
@@ -18,6 +17,10 @@ skills:
 config_keys:
   - mcp_servers.bitwarden
   - mcp_servers.playwright.env
+  - mcp_servers.playwright.exclude_tools
   - gate.approved
+  - gate.always_scope
+  - gate.always_ask
+  - shell.blocked_paths
 secrets: []
 python_deps: []

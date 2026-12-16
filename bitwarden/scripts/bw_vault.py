@@ -6,7 +6,7 @@ raised. What is written back: a counting passkey's use count, a new login, and
 a new password.
 Only :func:`summarize`'s allowlisted fields are listed; a password or a passkey
 leaves this module only inside a :class:`Login`, for the broker's own fill, and
-a secret value only inside a :class:`Secret`, for a run the owner approved.
+a secret value only inside a :class:`Secret`, for a run chief's gate let through.
 """
 
 from __future__ import annotations

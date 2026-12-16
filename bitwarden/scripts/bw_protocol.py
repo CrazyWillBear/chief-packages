@@ -19,7 +19,6 @@ OPS: dict[str, frozenset[str]] = {  # op -> exactly the keys its request has
     "vault_fill_login": frozenset({"op", "item", "session"}),
     "vault_create_login": frozenset({"op", "item", "username", "session"}),
     "vault_rotate": frozenset({"op", "item", "session"}),
-    "vault_status": frozenset({"op", "id", "session"}),
     "vault_run_with_secret": frozenset({"op", "item", "var", "command", "session"}),
 }
 OPTIONAL = {"vault_run_with_secret": frozenset({"field"})}

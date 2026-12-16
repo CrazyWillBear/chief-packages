@@ -42,16 +42,14 @@ def test_a_write_request_parses(request_: dict[str, str]) -> None:
     assert _read(bw_protocol.encode(request_)) == request_
 
 
-def test_a_status_request_parses() -> None:
-    data = b'{"op":"vault_status","id":"r","session":"s"}\n'
-    assert _read(data) == {"op": "vault_status", "id": "r", "session": "s"}
+def test_vault_status_is_gone() -> None:
+    with pytest.raises(bw_protocol.BadRequest, match="unknown op"):
+        _read(b'{"op":"vault_status","id":"r","session":"s"}\n')
 
 
 @pytest.mark.parametrize(
     "data",
     [
-        b'{"op":"vault_status","id":"r"}\n',
-        b'{"op":"vault_status","id":"r","session":"s","item":"X"}\n',
         b'{"op":"vault_fill_login","item":"X"}\n',
         b'{"op":"vault_fill_login","item":"","session":"s"}\n',
         b'{"op":"vault_fill_login","item":5,"session":"s"}\n',

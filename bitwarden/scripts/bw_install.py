@@ -35,9 +35,25 @@ TOOLS = (
     "vault_fill_login",
     "vault_create_login",
     "vault_rotate",
-    "vault_status",
     "vault_run_with_secret",
 )
+# chief's gate decides every call; the broker asks nothing. A fill is bound to
+# the item's sites, so it needs no card.
+APPROVED = (f"mcp_{SERVER_NAME}_vault_list", f"mcp_{SERVER_NAME}_vault_fill_login")
+# "always" covers one item's secret in one exact command.
+SCOPED = {
+    f"mcp_{SERVER_NAME}_vault_run_with_secret": ["item", "var", "command", "field"]
+}
+# A card every call: each makes or changes a credential.
+ALWAYS_ASK = (
+    f"mcp_{SERVER_NAME}_vault_create_login",
+    f"mcp_{SERVER_NAME}_vault_rotate",
+)
+# playwright's tools that could read a filled password back off the page (#40)
+READBACK = ("browser_evaluate", "browser_network_request")
+MARKER = "BW_ADDED_EXCLUDES"  # the ones wire added, so unwire removes only those
+GATED_PREFIX = f"mcp_{SERVER_NAME}_"
+DEFAULT_BLOCKED = ["~/.ssh"]  # core's own shell.blocked_paths, lost if we set it
 SCREEN_PATTERN = f"mcp_{SERVER_NAME}_*"
 MAIN_VAULT_ITEMS = 10  # this many personal logins looks like the owner's own vault
 LAUNCHD_LABEL = "com.chief.bitwarden-broker"
@@ -68,7 +84,7 @@ class Layout:
     state: Path  # broker-only
     credentials: Path
     appdata: Path
-    approvals: Path
+    audit: Path
     broker_socket: Path
     tab_socket: Path  # in a directory chief owns: the browser host binds it
     install_env: Path
@@ -99,7 +115,7 @@ def layout(platform: str) -> Layout:
         state=state,
         credentials=state / "credentials.json",
         appdata=state / "appdata",
-        approvals=state / "approvals",
+        audit=state / "audit.jsonl",
         broker_socket=base / "sock" / "broker.sock",
         tab_socket=base / "tabs" / "tabs.sock",
         install_env=base / "install.env",
@@ -111,9 +127,6 @@ def layout(platform: str) -> Layout:
 class BrokerOptions:
     chief_uid: int
     server_url: str
-    approval_url: str
-    approval_host: str
-    approval_port: int
     collection: str | None
     ca_cert: Path | None
 
@@ -136,14 +149,8 @@ def broker_argv(lay: Layout, venv_python: Path, opts: BrokerOptions) -> list[str
         str(lay.appdata),
         "--tab-socket",
         str(lay.tab_socket),
-        "--approvals",
-        str(lay.approvals),
-        "--approval-url",
-        opts.approval_url,
-        "--approval-port",
-        str(opts.approval_port),
-        "--approval-host",
-        opts.approval_host,
+        "--audit",
+        str(lay.audit),
     ]
     if opts.collection:
         argv += ["--collection", opts.collection]
@@ -228,19 +235,6 @@ def writable_by(path: Path, uid: int, gids: set[int]) -> bool:
     return any(_can_write(p.stat(), uid, gids) for p in seen)
 
 
-def funnel_on(status: object) -> bool:
-    """Whether ``tailscale serve status --json`` shows Funnel on anywhere."""
-    if isinstance(status, dict):
-        return any(
-            (k == "AllowFunnel" and isinstance(v, dict) and any(v.values()))
-            or funnel_on(v)
-            for k, v in status.items()
-        )
-    if isinstance(status, list):
-        return any(funnel_on(v) for v in status)
-    return False
-
-
 def main_vault_warning(items: list[dict[str, Any]]) -> str | None:
     personal = sum(
         1 for i in items if i.get("type") == _LOGIN_TYPE and not i.get("organizationId")
@@ -261,15 +255,13 @@ def _union(current: object, additions: list[str]) -> list[str]:
     return merged
 
 
-def _approved() -> list[str]:
-    return [f"mcp_{SERVER_NAME}_{tool}" for tool in TOOLS]
-
-
 def wire(
     config: dict[str, Any], root: Path, python: Path, lay: Layout
 ) -> dict[str, Any]:
-    """``config`` with the relay added and the browser host's tab socket moved
-    where the broker can reach it (a copy)."""
+    """``config`` with the relay added, the browser host's tab socket moved
+    where the broker can reach it, chief's approvals set for each tool, the
+    read-back tools unregistered and the broker's socket hidden from the shell
+    (a copy)."""
     out = copy.deepcopy(config)
     servers = out.get("mcp_servers") or {}
     playwright = servers.get("playwright")
@@ -278,18 +270,41 @@ def wire(
             "mcp_servers.playwright is not in config.yaml: install playwright first"
         )
     out["mcp_servers"] = servers
+
+    excluded = playwright.get("exclude_tools") or []
+    added = _union(_added_excludes(servers), [t for t in READBACK if t not in excluded])
+    playwright["exclude_tools"] = _union(excluded, list(READBACK))
+
     relay = root / "skills" / SERVER_NAME / "scripts" / "bw_relay.py"
     servers[SERVER_NAME] = {
         "command": [str(python), str(relay)],
         "session_context": True,
-        "env": {"BW_BROKER_SOCKET": str(lay.broker_socket)},
+        "env": {
+            "BW_BROKER_SOCKET": str(lay.broker_socket),
+            MARKER: ",".join(added),
+        },
     }
     env = playwright["env"] = playwright.get("env") or {}
     env["TAB_SOCKET"] = str(lay.tab_socket)
     env["TAB_SOCKET_GROUP"] = ACCESS_GROUP
-    # The owner approves on the broker's own page: a card here would ask twice.
+
     gate = out["gate"] = out.get("gate") or {}
-    gate["approved"] = _union(gate.get("approved"), _approved())
+    # A bare name approves the whole tool; a saved scoped rule has a "(".
+    approved = [
+        rule
+        for rule in gate.get("approved") or []
+        if not (rule.startswith(GATED_PREFIX) and "(" not in rule)
+    ]
+    gate["approved"] = _union(approved, list(APPROVED))
+    gate["always_scope"] = {**(gate.get("always_scope") or {}), **SCOPED}
+    gate["always_ask"] = _union(gate.get("always_ask"), list(ALWAYS_ASK))
+
+    shell = out["shell"] = out.get("shell") or {}
+    blocked = shell.get("blocked_paths")
+    shell["blocked_paths"] = _union(
+        DEFAULT_BLOCKED if blocked is None else blocked,
+        [str(lay.broker_socket.parent)],
+    )
     # Only extend an explicit screen list: absent means core screens mcp_*.
     typesafe = out.get("typesafe")
     if isinstance(typesafe, dict) and "screen_tools" in typesafe:
@@ -297,18 +312,56 @@ def wire(
     return out
 
 
-def unwire(config: dict[str, Any], root: Path) -> dict[str, Any]:
-    """``config`` without what :func:`wire` added (a copy)."""
+def _added_excludes(servers: dict[str, Any]) -> list[str]:
+    env = (servers.get(SERVER_NAME) or {}).get("env") or {}
+    return [tool for tool in str(env.get(MARKER) or "").split(",") if tool]
+
+
+def unwire(config: dict[str, Any], root: Path, lay: Layout) -> dict[str, Any]:
+    """``config`` without what :func:`wire` added, or the owner's saved
+    bitwarden rules (a copy)."""
     out = copy.deepcopy(config)
     servers = out.get("mcp_servers") or {}
+    added = _added_excludes(servers)
     servers.pop(SERVER_NAME, None)
-    env = (servers.get("playwright") or {}).get("env")
+    playwright = servers.get("playwright") or {}
+    env = playwright.get("env")
     if env and env.get("TAB_SOCKET_GROUP") == ACCESS_GROUP:
         env["TAB_SOCKET"] = str(root / "data" / "playwright" / "tabs.sock")
         del env["TAB_SOCKET_GROUP"]
+    if "exclude_tools" in playwright:
+        kept = [t for t in playwright["exclude_tools"] or [] if t not in added]
+        playwright["exclude_tools"] = kept
+        if not kept:
+            del playwright["exclude_tools"]
+
     gate = out.get("gate") or {}
     if "approved" in gate:
-        gate["approved"] = [t for t in gate["approved"] or [] if t not in _approved()]
+        gate["approved"] = [
+            t for t in gate["approved"] or [] if not t.startswith(GATED_PREFIX)
+        ]
+    scopes = {
+        tool: scope
+        for tool, scope in (gate.get("always_scope") or {}).items()
+        if not tool.startswith(GATED_PREFIX)
+    }
+    asked = [t for t in gate.get("always_ask") or [] if not t.startswith(GATED_PREFIX)]
+    for key, left in (("always_scope", scopes), ("always_ask", asked)):
+        if left:
+            gate[key] = left
+        else:
+            gate.pop(key, None)
+
+    shell = out.get("shell") or {}
+    if "blocked_paths" in shell:
+        socket_dir = str(lay.broker_socket.parent)
+        left = [p for p in shell["blocked_paths"] or [] if p != socket_dir]
+        shell["blocked_paths"] = left
+        if left == DEFAULT_BLOCKED:  # the same as not saying
+            del shell["blocked_paths"]
+    if "shell" in out and not out["shell"]:
+        del out["shell"]
+
     typesafe = out.get("typesafe")
     if isinstance(typesafe, dict) and "screen_tools" in typesafe:
         typesafe["screen_tools"] = [
@@ -324,11 +377,11 @@ def _rewrite_config(root: Path, wiring: bool) -> int:
     path = root / "config.yaml"
     config = (yaml.safe_load(path.read_text()) if path.exists() else None) or {}
     try:
+        lay = layout(sys.platform)
         if wiring:
-            lay = layout(sys.platform)
             out = wire(config, root, Path(sys.executable), lay)
         else:
-            out = unwire(config, root)
+            out = unwire(config, root, lay)
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return 1
@@ -435,15 +488,11 @@ def _parser() -> argparse.ArgumentParser:
     trusted = commands.add_parser("trusted-binary")
     trusted.add_argument("path", type=Path)
     trusted.add_argument("user")
-    commands.add_parser("funnel-check", help="exit 1 if the status on stdin has Funnel")
     commands.add_parser("write-credentials").add_argument("path", type=Path)
     service = commands.add_parser("service", help="print the unit or the plist")
     service.add_argument("--platform", default=sys.platform)
     service.add_argument("--chief-uid", type=int, required=True)
     service.add_argument("--server-url", required=True)
-    service.add_argument("--approval-url", required=True)
-    service.add_argument("--approval-host", required=True)
-    service.add_argument("--approval-port", type=int, required=True)
     service.add_argument("--collection")
     service.add_argument("--ca-cert", type=Path)
     service.add_argument("--path", required=True, help="the service's PATH")
@@ -461,9 +510,6 @@ def _service(args: argparse.Namespace) -> int:
     options = BrokerOptions(
         args.chief_uid,
         args.server_url,
-        args.approval_url,
-        args.approval_host,
-        args.approval_port,
         args.collection,
         args.ca_cert,
     )
@@ -498,9 +544,6 @@ def main(argv: list[str]) -> int:
             print(f"{args.user} can change {args.path}")
             return 1
         return 0
-    if args.command == "funnel-check":
-        raw = sys.stdin.read().strip()
-        return 1 if raw and funnel_on(json.loads(raw)) else 0
     if args.command == "write-credentials":
         return _write_credentials(args.path)
     if args.command == "service":

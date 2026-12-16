@@ -1,8 +1,8 @@
 """Fill a login or a new password, or sign in with a passkey, in a tab over CDP.
 
 The top page and the frame holding the field must both match the item, checked
-again before every field. A fill the owner approved for one site also keeps the
-top page on that site's origin. Secrets go in with ``Input.insertText``: never into a
+again before every field. A sign-up's fill also keeps the top page on the origin
+it was started on. Secrets go in with ``Input.insertText``: never into a
 script's source, a log line, an exception or a reply.
 
 A passkey is never typed: it sits in a virtual authenticator from just before the
