@@ -151,7 +151,12 @@ PAGE_JS = r"""(action) => {
     if (active instanceof HTMLInputElement && !typed.includes(active)) {
       typed.push(active);
     }
-    for (const el of typed) el.value = "";
+    for (const el of typed) {
+      el.value = "";
+      // So the page's framework drops its copy too.
+      el.dispatchEvent(new Event("input", {bubbles: true}));
+      el.dispatchEvent(new Event("change", {bubbles: true}));
+    }
     return typed.length;
   }
 }"""
@@ -424,12 +429,13 @@ async def fill_login(page: Page, login: Login, settle: float = SETTLE_SECONDS) -
         await _fill_field(page, scan, login, "password")
         await _submit(page, scan)
         return await _outcome(page, settle)
-    except BaseException:  # a cancelled (timed out) fill must clear up too
+    finally:
+        # A login that stays on the page (a code asked for in place) would leave
+        # the password in its box; a cancelled (timed out) fill clears up too.
         if typed:
             with contextlib.suppress(Exception):
                 async with asyncio.timeout(CLEAR_SECONDS):
                     await _everywhere(page, "clear")
-        raise
 
 
 async def _asserted(page: Page, authenticator_id: str) -> None:
