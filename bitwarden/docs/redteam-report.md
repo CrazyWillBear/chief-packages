@@ -1,9 +1,9 @@
 # bitwarden red team and leak audit (issues #35, #44)
 
 - **Date:** 2026-12-15
-- **Code tested:** `3413392`
+- **Code tested:** `20b93d3`
 - **Command:** `CHIEF_CORE_REQUIRED=1 BITWARDEN_E2E_REQUIRED=1 uv run pytest`, on Linux
-- **Summary:** `902 passed, 14 skipped, 1 warning in 225.83s` (the skips are 13
+- **Summary:** `916 passed, 14 skipped, 1 warning in 228.98s` (the skips are 13
   packages with no `mcp_servers` and one playwright host test that needs
   `$PLAYWRIGHT_MCP`; no Bitwarden test was skipped). Approvals are chief's own
   cards. The two #40 leaks are closed by not registering the tools. Open: on
