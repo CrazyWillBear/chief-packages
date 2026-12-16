@@ -167,7 +167,8 @@ NO_SOCKET = "error: BW_BROKER_SOCKET is not set"
 NOT_STARTED = "error: the command could not start"
 NOT_BOXED = (
     "error: the command was not run: chief's shell sandbox could not be built "
-    "around it, so the broker could not be kept out of its reach"
+    "around it, so the broker could not be kept out of its reach. If chief's "
+    "paths changed since bitwarden was installed, run its install.sh again"
 )
 UNKNOWN_TOOL = "error: unknown tool {name}"
 
@@ -253,8 +254,9 @@ def build_server(socket_path: str | None) -> Server[Any, Any]:
             request["session"] = thread
         prefix: tuple[str, ...] = ()
         if name == VAULT_RUN_WITH_SECRET_TOOL.name:
+            root = os.environ.get("BW_CHIEF_ROOT")
             try:  # first: with no walls, the broker is not asked for the secret
-                prefix = bw_run.box(Path(socket_path), Path.cwd())
+                prefix = bw_run.box(Path(socket_path), Path(root) if root else None)
             except Exception:  # whatever it is, the command does not run
                 return _result(NOT_BOXED, is_error=True)
         reply = await relay(socket_path, request)

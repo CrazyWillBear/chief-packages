@@ -11,7 +11,9 @@ time (pytest imports conftest before collecting), so test modules can just
 from __future__ import annotations
 
 import os
+import socket
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -141,9 +143,9 @@ def core_available() -> bool:
 @pytest.fixture
 def instance(
     core_available: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> Path:
-    """A chief instance as the cwd: the bitwarden relay runs a command in the box
-    of its shell."""
+) -> Iterator[Path]:
+    """A running chief instance as the cwd, wired into the bitwarden relay, which
+    runs a command in the box of its shell."""
     if not core_available:
         pytest.skip("chief core not found")
     from chief.tools.shell.sandbox import sandbox_prefix
@@ -153,6 +155,16 @@ def instance(
         if _truthy(os.environ.get("BITWARDEN_E2E_REQUIRED")):
             pytest.fail(reason)
         pytest.skip(reason)
+    for name in [n for n in os.environ if n.startswith("CHIEF_") and "_CORE" not in n]:
+        monkeypatch.delenv(name)
     (tmp_path / "config.yaml").write_text("{}\n")
     monkeypatch.chdir(tmp_path)
-    return tmp_path
+    monkeypatch.setenv("BW_CHIEF_ROOT", str(tmp_path))
+    # What a booted daemon leaves: its approvals, its audit log, its owner socket.
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "gate_approved.json").write_text("[]\n")
+    (tmp_path / "data" / "audit.jsonl").touch()
+    with socket.socket(socket.AF_UNIX) as owner:
+        owner.bind("data/chief.sock")
+        owner.listen(64)
+        yield tmp_path

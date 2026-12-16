@@ -282,6 +282,29 @@ def test_a_runs_command_has_chiefs_shell_walls(
     assert (instance / "config.yaml").read_text() == "{}\n"
 
 
+@pytest.mark.parametrize("broken", ["no owner socket", "no root", "an override"])
+def test_a_run_with_mismatched_walls_does_not_run(
+    instance: Path,
+    socket_path: str,
+    monkeypatch: pytest.MonkeyPatch,
+    broken: str,
+) -> None:
+    """The daemon is not where the relay resolved it: the broker is not asked."""
+    if broken == "no owner socket":
+        (instance / "data" / "chief.sock").unlink()
+    elif broken == "no root":
+        monkeypatch.delenv("BW_CHIEF_ROOT")
+    else:  # set since install, as far as the relay knows
+        monkeypatch.setenv("CHIEF_DB_PATH", str(instance / "other" / "chief.db"))
+    vault = FakeVault()
+    command = f"touch {instance}/ran"
+    result = _run_tool(socket_path, {**RUN_ARGUMENTS, "command": command}, vault)
+    assert (result.isError, _text(result)) == (True, bw_relay.NOT_BOXED)
+    assert vault.secrets_asked == []
+    assert not (instance / "ran").exists()
+    assert not (instance / "other").exists()
+
+
 @pytest.mark.parametrize("broken", ["no config.yaml", "no sandbox tool"])
 def test_a_run_that_cannot_be_walled_off_does_not_run(
     instance: Path,

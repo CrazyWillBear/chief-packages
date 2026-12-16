@@ -14,6 +14,7 @@ import asyncio
 import contextlib
 import os
 import signal
+import socket
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -56,20 +57,36 @@ def _kill_group(pid: int) -> None:
         os.killpg(pid, signal.SIGKILL)
 
 
-def box(broker_socket: Path, root: Path) -> tuple[str, ...]:
+def box(broker_socket: Path, root: Path | None) -> tuple[str, ...]:
     """The argv prefix a run's command starts behind: the walls of the shell of
     the chief instance at ``root``, with a network, and no way to the broker.
 
-    Raises if they cannot be built: a command is never run without them.
+    ``root`` and the ``CHIEF_*`` path overrides are what install.sh copied into
+    the relay's env. They are believed only while the running daemon bears them
+    out: its owner socket answers, and its approvals and audit files are there.
+
+    Raises if the walls cannot be built: a command is never run without them.
     """
+    from chief.audit import AUDIT_NAME
     from chief.boot.walls import prepare_read_only
     from chief.config.load import load_config
+    from chief.gate_store import APPROVED_NAME
     from chief.tools.shell.sandbox import blocked_dirs, sandbox_prefix
 
+    if root is None:
+        raise FileNotFoundError("BW_CHIEF_ROOT is not set")
     config_path = root / "config.yaml"
     if not config_path.is_file():  # not an instance: its walls are unknown
         raise FileNotFoundError(config_path)
     config = load_config(config_path)
+    owner_socket = root / config.socket_path
+    with socket.socket(socket.AF_UNIX) as probe:
+        probe.settimeout(5)
+        # The shorter name: a unix socket's is limited to about 100 bytes.
+        probe.connect(min(str(owner_socket), os.path.relpath(owner_socket), key=len))
+    # The daemon made these at boot; prepare_read_only would make them anywhere.
+    for name in (APPROVED_NAME, AUDIT_NAME):
+        os.stat(root / config.db_path.parent / name)
     hidden = dict.fromkeys(
         (
             root / "secrets",
@@ -77,7 +94,7 @@ def box(broker_socket: Path, root: Path) -> tuple[str, ...]:
             broker_socket.parent,  # even if config.yaml no longer lists it
         )
     )
-    sockets = [config.socket_path]
+    sockets = [owner_socket]
     if sys.platform == "darwin":  # a hidden directory's socket still connects
         sockets.append(broker_socket)
     prefix = sandbox_prefix(

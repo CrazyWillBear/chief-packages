@@ -219,6 +219,12 @@ def test_main_vault_warning_counts_only_personal_logins() -> None:
     assert "10" in warning
 
 
+@pytest.fixture(autouse=True)
+def _no_path_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in bw_install.CHIEF_PATH_ENV:
+        monkeypatch.delenv(name, raising=False)
+
+
 def _config() -> dict[str, Any]:
     return {
         "mcp_servers": {
@@ -259,6 +265,7 @@ def test_wire_adds_the_server_gate_and_tab_socket() -> None:
         "env": {
             "BW_BROKER_SOCKET": "/opt/chief-bitwarden/sock/broker.sock",
             "BW_ADDED_EXCLUDES": "browser_evaluate,browser_network_request",
+            "BW_CHIEF_ROOT": "/repo",
         },
     }
     assert out["mcp_servers"]["playwright"]["env"] == {
@@ -268,6 +275,32 @@ def test_wire_adds_the_server_gate_and_tab_socket() -> None:
     }
     assert "typesafe" not in out
     assert _wire(out) == out  # running install again changes nothing
+
+
+def test_wire_pins_chiefs_path_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CHIEF_DB_PATH", "/srv/chief.db")
+    monkeypatch.setenv("CHIEF_SOCKET_PATH", "/run/chief.sock")
+    monkeypatch.setenv("CHIEF_CLASSIFIERS_DIR", "rules")
+    monkeypatch.setenv("CHIEF_SKILLS_DIR", "")
+    monkeypatch.setenv("CHIEF_WEB_PORT", "1")  # not a path
+    wired = _wire(_config())
+    env = wired["mcp_servers"]["bitwarden"]["env"]
+    assert {k: v for k, v in env.items() if "CHIEF" in k} == {
+        "BW_CHIEF_ROOT": "/repo",
+        "CHIEF_DB_PATH": "/srv/chief.db",
+        "CHIEF_SOCKET_PATH": "/run/chief.sock",
+        "CHIEF_CLASSIFIERS_DIR": "rules",
+    }
+    assert "bitwarden" not in _unwire(wired)["mcp_servers"]
+
+
+def test_a_rewire_drops_an_override_no_longer_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CHIEF_PACKAGES_DIR", "/srv/packages")
+    wired = _wire(_config())
+    monkeypatch.delenv("CHIEF_PACKAGES_DIR")
+    assert "CHIEF_PACKAGES_DIR" not in _wire(wired)["mcp_servers"]["bitwarden"]["env"]
 
 
 RUN = "mcp_bitwarden_vault_run_with_secret"

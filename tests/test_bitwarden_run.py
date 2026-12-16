@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
+import socket
 import sys
+import tempfile
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 import bw_run
@@ -135,3 +139,115 @@ def test_the_box_hides_the_brokers_socket(
     assert broker.parent in built["hidden"]
     assert instance / "secrets" in built["hidden"]
     assert (broker in built["sockets"]) is (platform == "darwin")
+
+
+@pytest.fixture
+def built(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Path]]:
+    """The walls ``box`` asks the sandbox for."""
+    from chief.tools.shell import sandbox
+
+    walls: dict[str, list[Path]] = {}
+
+    def prefix(
+        hidden: list[Path], sockets: list[Path], *, read_only: list[Path], **_: object
+    ) -> list[str]:
+        walls.update(
+            hidden=list(hidden), sockets=list(sockets), read_only=list(read_only)
+        )
+        return ["env"]
+
+    monkeypatch.setattr(sandbox, "sandbox_prefix", prefix)
+    return walls
+
+
+@pytest.fixture
+def outside() -> Iterator[Path]:
+    """A directory outside the instance, short enough to hold a unix socket."""
+    directory = tempfile.mkdtemp(prefix="bw", dir="/tmp")
+    yield Path(directory)
+    shutil.rmtree(directory)
+
+
+def _box(root: Path | None) -> tuple[str, ...]:
+    return tuple(bw_run.box(Path("sock/broker.sock").resolve(), root))
+
+
+def test_the_box_follows_the_daemons_overrides(
+    instance: Path,
+    outside: Path,
+    built: dict[str, list[Path]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (outside / "gate_approved.json").write_text("[]\n")
+    (outside / "audit.jsonl").touch()
+    monkeypatch.setenv("CHIEF_SOCKET_PATH", str(outside / "owner.sock"))
+    monkeypatch.setenv("CHIEF_DB_PATH", str(outside / "chief.db"))
+    with socket.socket(socket.AF_UNIX) as owner:
+        owner.bind(str(outside / "owner.sock"))
+        owner.listen()
+        _box(instance)
+    assert outside / "owner.sock" in built["sockets"]
+    assert outside / "gate_approved.json" in built["read_only"]
+    assert outside / "audit.jsonl" in built["read_only"]
+
+
+@pytest.mark.parametrize("kind", ["missing", "regular file", "dead socket"])
+def test_a_box_whose_owner_socket_is_not_live_refuses(
+    instance: Path, built: dict[str, list[Path]], kind: str
+) -> None:
+    path = instance / "data" / "chief.sock"
+    path.unlink()
+    if kind == "regular file":
+        path.touch()
+    elif kind == "dead socket":
+        with socket.socket(socket.AF_UNIX) as dead:
+            dead.bind("data/chief.sock")
+    with pytest.raises(OSError):
+        _box(instance)
+    assert built == {}
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    return {
+        str(p.relative_to(root)): p.read_bytes() if p.is_file() else b""
+        for p in sorted(root.rglob("*"))
+    }
+
+
+@pytest.mark.parametrize("name", ["gate_approved.json", "audit.jsonl"])
+def test_a_box_refuses_when_the_daemons_approvals_are_not_where_it_resolved_them(
+    instance: Path, built: dict[str, list[Path]], name: str
+) -> None:
+    (instance / "data" / name).unlink()
+    before = _tree(instance)
+    with pytest.raises(OSError):
+        _box(instance)
+    assert _tree(instance) == before  # nothing was made
+    assert built == {}
+
+
+@pytest.mark.parametrize("root", [None, "elsewhere"])
+def test_a_box_with_no_pinned_root_refuses(
+    instance: Path, built: dict[str, list[Path]], root: str | None
+) -> None:
+    with pytest.raises(OSError):
+        _box(None if root is None else instance / root)
+    assert built == {}
+
+
+def test_an_instance_too_deep_to_name_its_socket_in_full_still_boxes(
+    instance: Path, built: dict[str, list[Path]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """chief binds its socket by a relative name, so the full one may be longer
+    than a unix socket's name can be."""
+    deep = instance / ("d" * 120)
+    (deep / "data").mkdir(parents=True)
+    (deep / "config.yaml").write_text("{}\n")
+    (deep / "data" / "gate_approved.json").write_text("[]\n")
+    (deep / "data" / "audit.jsonl").touch()
+    monkeypatch.chdir(deep)
+    with socket.socket(socket.AF_UNIX) as owner:
+        owner.bind("data/chief.sock")
+        owner.listen()
+        _box(deep)
+    assert deep / "data" / "chief.sock" in built["sockets"]

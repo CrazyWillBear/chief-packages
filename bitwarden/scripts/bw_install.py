@@ -55,6 +55,16 @@ MARKER = "BW_ADDED_EXCLUDES"  # the ones wire added, so unwire removes only thos
 GATED_PREFIX = f"mcp_{SERVER_NAME}_"
 DEFAULT_BLOCKED = ["~/.ssh"]  # core's own shell.blocked_paths, lost if we set it
 SCREEN_PATTERN = f"mcp_{SERVER_NAME}_*"
+# chief's env overrides that move a path. The relay is started without them, and
+# needs them to wall a run off as the daemon walls off the shell.
+CHIEF_PATH_ENV = (
+    "CHIEF_DB_PATH",
+    "CHIEF_SOCKET_PATH",
+    "CHIEF_SKILLS_DIR",
+    "CHIEF_AGENTS_DIR",
+    "CHIEF_CLASSIFIERS_DIR",
+    "CHIEF_PACKAGES_DIR",
+)
 MAIN_VAULT_ITEMS = 10  # this many personal logins looks like the owner's own vault
 LAUNCHD_LABEL = "com.chief.bitwarden-broker"
 SYSTEMD_UNIT = "chief-bitwarden.service"
@@ -261,7 +271,8 @@ def wire(
     """``config`` with the relay added, the browser host's tab socket moved
     where the broker can reach it, chief's approvals set for each tool, the
     read-back tools unregistered and the broker's socket hidden from the shell
-    (a copy)."""
+    (a copy). The relay gets ``root`` and the path overrides in this process's
+    env, which is chief's when its shell runs install.sh."""
     out = copy.deepcopy(config)
     servers = out.get("mcp_servers") or {}
     playwright = servers.get("playwright")
@@ -282,6 +293,8 @@ def wire(
         "env": {
             "BW_BROKER_SOCKET": str(lay.broker_socket),
             MARKER: ",".join(added),
+            "BW_CHIEF_ROOT": str(root.resolve()),
+            **{k: os.environ[k] for k in CHIEF_PATH_ENV if os.environ.get(k)},
         },
     }
     env = playwright["env"] = playwright.get("env") or {}
