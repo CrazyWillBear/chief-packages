@@ -17,6 +17,7 @@ LIST, FILL = f"{PREFIX}list", f"{PREFIX}fill_login"
 CREATE, ROTATE = f"{PREFIX}create_login", f"{PREFIX}rotate"
 RUN = f"{PREFIX}run_with_secret"
 FILE_TOOLS = ("write_file", "edit_file")
+SITE = "https://signup.example"
 
 
 def _wired(root: Path) -> dict[str, Any]:
@@ -98,7 +99,7 @@ def test_create_and_rotate_card_every_call_and_heart_counts_once(
 
     async def go() -> None:
         for name, arguments in (
-            (CREATE, {"item": "A", "username": "u"}),
+            (CREATE, {"item": "A", "username": "u", "site": SITE}),
             (ROTATE, {"item": "A"}),
         ):
             for _ in range(2):
@@ -108,6 +109,7 @@ def test_create_and_rotate_card_every_call_and_heart_counts_once(
                 await box.settle()
 
     _go(go())
+    assert SITE in box.questions[0]  # the owner sees where the sign-up goes
     assert box.ran == [CREATE, CREATE, ROTATE, ROTATE]
     assert box.promoted == []
 

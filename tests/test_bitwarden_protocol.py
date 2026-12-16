@@ -33,7 +33,13 @@ def test_a_fill_request_parses() -> None:
 @pytest.mark.parametrize(
     "request_",
     [
-        {"op": "vault_create_login", "item": "X", "username": "u", "session": "s"},
+        {
+            "op": "vault_create_login",
+            "item": "X",
+            "username": "u",
+            "site": "https://example.com",
+            "session": "s",
+        },
         {"op": "vault_rotate", "item": "X", "session": "s"},
     ],
     ids=["create", "rotate"],
@@ -55,6 +61,7 @@ def test_vault_status_is_gone() -> None:
         b'{"op":"vault_fill_login","item":5,"session":"s"}\n',
         b'{"op":"vault_list","item":"X"}\n',
         b'{"op":"vault_create_login","item":"X","session":"s"}\n',
+        b'{"op":"vault_create_login","item":"X","username":"u","session":"s"}\n',
         b'{"op":"vault_rotate","item":"X","session":"s","password":"p"}\n',
         b'{"op":"vault_rotate","item":"X"}\n',
         b"junk\n",

@@ -685,7 +685,7 @@ def test_an_unsaved_count_leaves_the_password(broker: Broker) -> None:
 
 CREATE = (
     b'{"op":"vault_create_login","item":"New","username":"bob@example.com",'
-    b'"session":"s1"}\n'
+    b'"site":"https://example.com","session":"s1"}\n'
 )
 ROTATE = b'{"op":"vault_rotate","item":"Example","session":"s1"}\n'
 
@@ -720,6 +720,32 @@ def test_a_create_with_a_taken_name_is_refused(broker: Broker) -> None:
 
     broker.run(scenario)
     assert broker.audit() == [] and broker.vault.events == []
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://evil.test/signup",
+        "http://example.com/signup",
+        "https://www.example.com/signup",
+        "https://example.com:8443/signup",
+    ],
+)
+def test_a_create_is_refused_off_the_site_on_its_card(broker: Broker, url: str) -> None:
+    broker.site.url = url  # the tab moved while the card waited
+    origin = bw_match.origin(url)
+
+    async def scenario() -> None:
+        assert await broker.ask(CREATE) == {
+            "ok": False,
+            "error": bw_broker.WRONG_SITE.format(
+                tab=origin, site="https://example.com"
+            ),
+        }
+
+    broker.run(scenario)
+    assert broker.audit() == [] and broker.vault.events == []
+    assert broker.write.checked == []
 
 
 def test_a_create_needs_a_web_page(broker: Broker) -> None:

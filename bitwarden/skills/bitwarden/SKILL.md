@@ -15,8 +15,10 @@ All are `mcp_bitwarden_…`:
 
 - `vault_list` — the logins shared to you: item name, sites, username.
 - `vault_fill_login(item)` — log in on the page in this session's browser tab.
-- `vault_create_login(item, username)` — sign up on the page in your tab with a
-  new password, saved to the shared collection.
+- `vault_create_login(item, username, site)` — sign up on the page in your tab
+  with a new password, saved to the shared collection. `site` is that page's
+  origin (`https://example.com`, no path), shown on the card; the sign-up is
+  refused if the tab is anywhere else.
 - `vault_rotate(item)` — change the password on the change-password page in your
   tab.
 - `vault_run_with_secret(item, var, command[, field])` — run a shell command

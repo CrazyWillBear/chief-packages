@@ -114,6 +114,10 @@ https://publicsuffix.org/list/public_suffix_list.dat on 2026-12-14; URI matching
 
 ## New logins and password changes
 
+`vault_create_login(item, username, site)` names the origin of the sign-up page, so the
+card shows where the new account and item go; the broker refuses if the tab is on any other
+origin when the call runs.
+
 The broker saves new logins into one shared collection: pass its id as `--collection`.
 Without it `vault_create_login` is refused. The Bitwarden account the broker logs in as
 needs "can edit" on that collection, for new logins and for password changes.

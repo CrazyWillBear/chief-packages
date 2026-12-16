@@ -74,8 +74,8 @@ VAULT_CREATE_LOGIN_TOOL = types.Tool(
     description=(
         "Sign up on the page open in this session's browser tab. The broker makes "
         "a new password, saves a login for this site to the shared collection, "
-        "then fills the sign-up form and submits. Returns created, or an error. "
-        + _CARDED
+        "then fills the sign-up form and submits. It refuses if the tab is not on "
+        "'site'. Returns created, or an error. " + _CARDED
     ),
     inputSchema={
         "type": "object",
@@ -88,8 +88,15 @@ VAULT_CREATE_LOGIN_TOOL = types.Tool(
                 "type": "string",
                 "description": "the username or email address to sign up with",
             },
+            "site": {
+                "type": "string",
+                "description": (
+                    "the sign-up page's origin, as https://example.com: scheme, "
+                    "host and any non-default port, no path"
+                ),
+            },
         },
-        "required": ["item", "username"],
+        "required": ["item", "username", "site"],
     },
 )
 VAULT_ROTATE_TOOL = types.Tool(
@@ -146,7 +153,7 @@ VAULT_RUN_WITH_SECRET_TOOL = types.Tool(
 # tool -> the arguments it passes on, beside the calling session
 SESSION_TOOLS: dict[str, tuple[str, ...]] = {
     VAULT_FILL_LOGIN_TOOL.name: ("item",),
-    VAULT_CREATE_LOGIN_TOOL.name: ("item", "username"),
+    VAULT_CREATE_LOGIN_TOOL.name: ("item", "username", "site"),
     VAULT_ROTATE_TOOL.name: ("item",),
     VAULT_RUN_WITH_SECRET_TOOL.name: ("item", "var", "command"),
 }

@@ -331,7 +331,11 @@ def test_a_create_sends_the_username(socket_path: str) -> None:
         FakeFill(),
         {"chief/thread": "s1"},
         "vault_create_login",
-        {"item": "New", "username": "bob@example.com"},
+        {
+            "item": "New",
+            "username": "bob@example.com",
+            "site": "https://example.com",
+        },
         vault=Vault(),
         write=Write(),
     )

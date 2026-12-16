@@ -68,6 +68,10 @@ UNCOUNTED = (
 )
 NO_WRITE = "error: creating and rotating logins is not set up on this broker"
 NOT_WEB = "error: this tab is not on a web page"
+WRONG_SITE = (
+    "error: this tab is on {tab}, but the sign-up was approved for {site}; nothing "
+    "was created"
+)
 EXISTS = "error: a login named {name!r} already exists; pick another name"
 CREATE_SAVE_FAILED = (
     "error: saving the new login to Bitwarden failed, so the sign-up form was not "
@@ -443,6 +447,9 @@ async def _create_login(
         return url
     if urlsplit(url).scheme not in ("http", "https"):
         return _error(NOT_WEB)
+    # The card showed ``site``; the tab may have moved while it waited.
+    if origin(url) != request["site"]:
+        return _error(WRONG_SITE.format(tab=origin(url), site=request["site"]))
     if any(item["name"] == name for item in await vault.list_items()):
         return _error(EXISTS.format(name=name))
     return await _run_create(name, username, origin(url), session, vault, audit, write)

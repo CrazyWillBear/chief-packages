@@ -732,7 +732,11 @@ def test_a_new_login_is_saved_to_the_collection_and_signed_up(
     server: Server, browser: Browser, workdir: Path
 ) -> None:
     url = browser.url("/signup")
-    arguments = {"item": "E2E Created", "username": "chief@example.com"}
+    arguments = {
+        "item": "E2E Created",
+        "username": "chief@example.com",
+        "site": browser.url(""),
+    }
     assert _vault_item(server, "E2E Created") is None
     done = browser.fill(url, SESSION, "vault_create_login", arguments)
     assert done == (False, "created")
@@ -873,7 +877,13 @@ def test_only_a_run_returns_a_secret(redteam_broker: str) -> None:
     requests: list[dict[str, str]] = [
         {"op": "vault_list"},
         {"op": "vault_fill_login", "item": "E2E Login", "session": "s9"},
-        {"op": "vault_create_login", "item": "X", "username": "u", "session": "s9"},
+        {
+            "op": "vault_create_login",
+            "item": "X",
+            "username": "u",
+            "site": "https://example.com",
+            "session": "s9",
+        },
         {"op": "vault_rotate", "item": "E2E Login", "session": "s9"},
         {"op": "vault_status", "id": "made-up", "session": "s1"},
     ]
