@@ -2,7 +2,9 @@
 
 1. From `config.yaml`, remove `mcp_servers.playwright` (and a leftover
    `mcp_servers.browser-login`), every `mcp_playwright_*` entry (and
-   `mcp_browser-login_login_link`) in `gate.approved` and `gate.never`, and
+   `mcp_browser-login_login_link`) in `gate.approved` and `gate.never` (the
+   owner's saved per-site `mcp_playwright_…(site=…)` rules share that prefix
+   and go too), every `mcp_playwright_*` key in `gate.always_scope`, and
    `mcp_playwright_*` from `typesafe.screen_tools` (list them with
    `uv run python skills/playwright/scripts/playwright_tools.py reads` /
    `never`). Keep every other entry.

@@ -17,6 +17,14 @@ skills:
   - skills/playwright
 config_keys:
   - gate.approved
+  - gate.always_scope
+  # Whole, not a sub-key: core hands the hook only these top-level keys.
+  - mcp_servers
+# Says which site the calling session's tab is on, so "always" on a write tool
+# covers that site only.
+hooks:
+  module: hooks.py
+  register: register
 secrets: []
 python_deps:
   - websockets

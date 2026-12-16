@@ -13,7 +13,6 @@ import json
 from typing import Any
 
 import httpx
-import websockets
 
 
 class CdpError(RuntimeError):
@@ -30,6 +29,10 @@ class CdpConnection:
 
     @classmethod
     async def open(cls, url: str) -> CdpConnection:
+        # Imported here: the daemon loads this module for the scope hook
+        # (../hooks.py, which only lists tabs over HTTP) and may lack websockets.
+        import websockets
+
         conn = cls(await websockets.connect(url, max_size=None))
         conn._reader = asyncio.create_task(conn._read())
         return conn
@@ -107,6 +110,14 @@ async def page_ws_url(port: int, target_id: str) -> str:
         if target.get("id") == target_id:
             return str(target["webSocketDebuggerUrl"])
     raise CdpError(f"tab {target_id} is gone")
+
+
+async def tab_url(port: int, target_id: str) -> str | None:
+    """The URL of the tab ``target_id``'s top frame, or None if it is gone."""
+    for target in await _json(port, "/json/list"):
+        if target.get("id") == target_id:
+            return str(target.get("url", ""))
+    return None
 
 
 async def page_ids(port: int) -> set[str]:

@@ -30,8 +30,12 @@ and the cookies stay in chief's profile. Depends on `screening`.
 - Browsing is free; acting (click, type, submit, upload, page JS) and reading
   one network request in full (`browser_network_request` — its headers carry
   credentials) raise an approval card per call until the owner answers
-  "always" for that tool. `browser_run_code_unsafe` goes on `gate.never`, and
-  the host neither lists nor runs it.
+  "always", which covers **that tool on that site** (scheme, host and port of
+  the session's tab) and no other. The package's `scope` hook (`hooks.py`,
+  loaded from the package dir) reads the site; when it can't (no tab yet, not a
+  web page) the card offers no "always". A page that moved to another site
+  while its card waited is carded again. `browser_run_code_unsafe` goes on
+  `gate.never`, and the host neither lists nor runs it.
 - Navigation goes only to http(s) sites that are not this machine: the host
   refuses `javascript:`, `data:`, `chrome://`, `file:` and loopback URLs
   (which would run page script without a card, or reach the CDP port).
@@ -65,9 +69,11 @@ it would put the login viewer on the public internet).
      and workspace dirs — children's file access is confined to the
      workspace — ports, public link base, node's `PATH`), removing the older
      two-server layout's `browser-login` entry if present; the read tools +
-     `mcp_playwright_login_link` onto `gate.approved`, `browser_run_code_unsafe` onto `gate.never`, and
+     `mcp_playwright_login_link` onto `gate.approved`, `browser_run_code_unsafe` onto `gate.never`,
+     each write tool onto `gate.always_scope` as `{hook: playwright}`, and
      `mcp_playwright_*` onto `typesafe.screen_tools` **if** that list is set.
-     Lists are unioned, never replaced;
+     Lists are unioned, never replaced, and a `mcp_servers.playwright.exclude_tools`
+     already there is kept;
    - records the install (`chief.registry_apply`).
 4. `restart`.
 5. Verify: `uv run chief-pkg verify playwright` is clean;
