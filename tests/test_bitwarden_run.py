@@ -182,7 +182,12 @@ def test_the_box_follows_the_daemons_overrides(
     (outside / "audit.jsonl").touch()
     monkeypatch.setenv("CHIEF_SOCKET_PATH", str(outside / "owner.sock"))
     monkeypatch.setenv("CHIEF_DB_PATH", str(outside / "chief.db"))
-    with socket.socket(socket.AF_UNIX) as owner:
+    from chief.instance_lock import acquire_instance_lock
+
+    with (
+        acquire_instance_lock(outside / "chief.lock"),
+        socket.socket(socket.AF_UNIX) as owner,
+    ):
         owner.bind(str(outside / "owner.sock"))
         owner.listen()
         _box(instance)
@@ -226,6 +231,22 @@ def test_a_box_refuses_when_the_daemons_approvals_are_not_where_it_resolved_them
     assert built == {}
 
 
+@pytest.mark.parametrize("state", ["stale", "missing"])
+def test_a_box_refuses_when_no_daemon_holds_its_data_dir(
+    instance: Path, built: dict[str, list[Path]], state: str
+) -> None:
+    """The daemon's data dir moved after install: the default socket still answers
+    and the old approvals and audit files are still there."""
+    (instance / "data" / "chief.lock").unlink()
+    if state == "stale":
+        (instance / "data" / "chief.lock").touch()  # a new inode nobody holds
+    before = _tree(instance)
+    with pytest.raises(OSError):
+        _box(instance)
+    assert _tree(instance) == before  # nothing was made
+    assert built == {}
+
+
 @pytest.mark.parametrize("root", [None, "elsewhere"])
 def test_a_box_with_no_pinned_root_refuses(
     instance: Path, built: dict[str, list[Path]], root: str | None
@@ -246,7 +267,12 @@ def test_an_instance_too_deep_to_name_its_socket_in_full_still_boxes(
     (deep / "data" / "gate_approved.json").write_text("[]\n")
     (deep / "data" / "audit.jsonl").touch()
     monkeypatch.chdir(deep)
-    with socket.socket(socket.AF_UNIX) as owner:
+    from chief.instance_lock import acquire_instance_lock
+
+    with (
+        acquire_instance_lock(deep / "data" / "chief.lock"),
+        socket.socket(socket.AF_UNIX) as owner,
+    ):
         owner.bind("data/chief.sock")
         owner.listen()
         _box(deep)

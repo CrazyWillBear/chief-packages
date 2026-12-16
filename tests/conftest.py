@@ -148,6 +148,7 @@ def instance(
     runs a command in the box of its shell."""
     if not core_available:
         pytest.skip("chief core not found")
+    from chief.instance_lock import acquire_instance_lock
     from chief.tools.shell.sandbox import sandbox_prefix
 
     if not sandbox_prefix([], network=True):
@@ -160,11 +161,15 @@ def instance(
     (tmp_path / "config.yaml").write_text("{}\n")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("BW_CHIEF_ROOT", str(tmp_path))
-    # What a booted daemon leaves: its approvals, its audit log, its owner socket.
+    # What a booted daemon leaves: its approvals, its audit log, its instance
+    # lock, held, and its owner socket.
     (tmp_path / "data").mkdir()
     (tmp_path / "data" / "gate_approved.json").write_text("[]\n")
     (tmp_path / "data" / "audit.jsonl").touch()
-    with socket.socket(socket.AF_UNIX) as owner:
+    with (
+        acquire_instance_lock(tmp_path / "data" / "chief.lock"),
+        socket.socket(socket.AF_UNIX) as owner,
+    ):
         owner.bind("data/chief.sock")
         owner.listen(64)
         yield tmp_path

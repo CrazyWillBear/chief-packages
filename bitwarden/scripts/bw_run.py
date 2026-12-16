@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import fcntl
 import os
 import signal
 import socket
@@ -25,6 +26,7 @@ OUTPUT_CAP_BYTES = 32 << 10  # per stream
 DRAIN_SECONDS = 5  # for the pipes to close once the group is killed
 REDACTED = b"[redacted]"
 TRUNCATED = "\n[output truncated]"
+LOCK_NAME = "chief.lock"  # chief.entrypoint's: the daemon flocks it for its whole life
 
 
 def scrub(data: bytes, secret: bytes, cut: bool) -> bytes:
@@ -57,13 +59,27 @@ def _kill_group(pid: int) -> None:
         os.killpg(pid, signal.SIGKILL)
 
 
+def _held(lock: Path) -> None:
+    """Raises unless some process holds ``lock``'s flock, as the running daemon
+    holds its data dir's."""
+    fd = os.open(lock, os.O_RDONLY | os.O_NONBLOCK)  # never creates it
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return  # held: a daemon runs on this data dir
+    finally:
+        os.close(fd)  # also lets go of ours
+    raise OSError(f"no running chief holds {lock}")
+
+
 def box(broker_socket: Path, root: Path | None) -> tuple[str, ...]:
     """The argv prefix a run's command starts behind: the walls of the shell of
     the chief instance at ``root``, with a network, and no way to the broker.
 
     ``root`` and the ``CHIEF_*`` path overrides are what install.sh copied into
     the relay's env. They are believed only while the running daemon bears them
-    out: its owner socket answers, and its approvals and audit files are there.
+    out: its owner socket answers, its approvals and audit files are there, and it
+    holds the instance lock of the data directory they name.
 
     Raises if the walls cannot be built: a command is never run without them.
     """
@@ -84,6 +100,7 @@ def box(broker_socket: Path, root: Path | None) -> tuple[str, ...]:
         probe.settimeout(5)
         # The shorter name: a unix socket's is limited to about 100 bytes.
         probe.connect(min(str(owner_socket), os.path.relpath(owner_socket), key=len))
+    _held(root / config.db_path.parent / LOCK_NAME)
     # The daemon made these at boot; prepare_read_only would make them anywhere.
     for name in (APPROVED_NAME, AUDIT_NAME):
         os.stat(root / config.db_path.parent / name)
