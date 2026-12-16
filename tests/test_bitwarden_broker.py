@@ -15,7 +15,6 @@ from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
 from typing import Any
 
-import bw_approvals
 import bw_broker
 import bw_fill
 import bw_match
@@ -23,8 +22,6 @@ import bw_passkey
 import bw_vault
 import pytest
 import tab_lookup
-from bw_approval_page import build_app
-from starlette.testclient import TestClient
 
 ITEMS = [{"name": "Example", "sites": ["https://example.com"], "username": "alice"}]
 GOOD = b'{"op":"vault_list"}\n'
@@ -36,7 +33,6 @@ LOGIN = bw_vault.Login(
     (bw_match.ItemUri("https://example.com"),),
     "id-1",
 )
-APPROVAL_URL = "https://box.example.ts.net/bitwarden"
 
 
 class FakeVault:
@@ -182,21 +178,6 @@ class Clock:
         return self.now
 
 
-def _approvals(directory: Path, clock: Clock | None = None) -> Any:
-    directory.mkdir(mode=0o700, exist_ok=True)
-    directory.chmod(0o700)
-    return bw_approvals.Approvals(directory, APPROVAL_URL, clock or Clock())
-
-
-@pytest.fixture
-def granted(tmp_path: Path) -> Any:
-    """``Example`` is already approved "always"."""
-    approvals = _approvals(tmp_path / "granted")
-    request_id = approvals.request("id-1", "Example", "https://example.com", "s1")
-    approvals.approve(request_id, bw_approvals.ALWAYS)
-    return approvals
-
-
 def _serve(
     path: str,
     uid: int,
@@ -205,12 +186,12 @@ def _serve(
     fill: Any = None,
     limit: Any = None,
     site: Any = None,
-    approvals: Any = None,
+    audit: Any = None,
     write: Any = None,
 ) -> None:
     async def go() -> None:
         async with await bw_broker.serve(
-            path, uid, vault, fill, limit, site, approvals, write
+            path, uid, vault, fill, limit, site, audit, write
         ):
             await scenario()
 
@@ -343,7 +324,6 @@ def test_sync_forever_keeps_going_and_says_little(
 
 def _fill_replies(
     path: str,
-    approvals: Any,
     vault: FakeVault,
     fill: Any,
     count: int = 1,
@@ -358,49 +338,39 @@ def _fill_replies(
             replies.append(await asyncio.to_thread(_ask, path, FILL))
 
     uid = os.getuid() if uid is None else uid
-    _serve(path, uid, vault, scenario, fill, limit, site or FakeSite(), approvals)
+    _serve(path, uid, vault, scenario, fill, limit, site or FakeSite())
     return replies
 
 
-def test_a_fill_gets_the_login_and_replies_only_a_status(
-    socket_path: str, granted: Any
-) -> None:
+def test_a_fill_gets_the_login_and_replies_only_a_status(socket_path: str) -> None:
     fill = FakeFill()
-    [reply] = _fill_replies(socket_path, granted, FakeVault(), fill)
+    [reply] = _fill_replies(socket_path, FakeVault(), fill)
     assert reply == {"ok": True, "status": "logged_in"}
     assert fill.calls == [("s1", LOGIN)]
     assert "SECRET" not in json.dumps(reply)
 
 
-@pytest.mark.parametrize("missing", ["fill", "site", "approvals"])
-def test_no_filling_without_all_of_it(
-    socket_path: str, granted: Any, missing: str
-) -> None:
+@pytest.mark.parametrize("missing", ["fill", "site"])
+def test_no_filling_without_all_of_it(socket_path: str, missing: str) -> None:
     vault = FakeVault()
-    parts: dict[str, Any] = {
-        "fill": FakeFill(),
-        "site": FakeSite(),
-        "approvals": granted,
-    }
+    parts: dict[str, Any] = {"fill": FakeFill(), "site": FakeSite()}
     parts[missing] = None
     replies: list[dict[str, Any]] = []
 
     async def scenario() -> None:
-        for data in (FILL, _status_of("any")):
+        for data in (FILL, _run_of()):
             replies.append(await asyncio.to_thread(_ask, socket_path, data))
 
     _serve(socket_path, os.getuid(), vault, scenario, **parts)
     assert replies == [{"ok": False, "error": bw_broker.NO_FILL}] * 2
-    assert vault.calls == 0
+    assert vault.calls == 0 and vault.secrets_asked == []
 
 
-def test_fills_are_rate_limited_before_the_vault(
-    socket_path: str, granted: Any
-) -> None:
+def test_fills_are_rate_limited_before_the_vault(socket_path: str) -> None:
     now = [1000.0]
     limit = bw_broker.FillLimit(2, clock=lambda: now[0])
     vault, fill = FakeVault(), FakeFill()
-    replies = _fill_replies(socket_path, granted, vault, fill, count=3, limit=limit)
+    replies = _fill_replies(socket_path, vault, fill, count=3, limit=limit)
     assert [r["ok"] for r in replies] == [True, True, False]
     assert replies[2]["error"] == bw_broker.RATE_LIMITED.format(n=2)
     assert vault.calls == 2
@@ -421,14 +391,13 @@ def test_fills_are_rate_limited_before_the_vault(
 )
 def test_fill_failures_say_only_what_is_safe(
     socket_path: str,
-    granted: Any,
     caplog: pytest.LogCaptureFixture,
     problem: Exception | None,
     fill_error: Exception | None,
     expected: str,
 ) -> None:
     [reply] = _fill_replies(
-        socket_path, granted, FakeVault(problem=problem), FakeFill(fill_error)
+        socket_path, FakeVault(problem=problem), FakeFill(fill_error)
     )
     assert reply == {"ok": False, "error": expected}
     assert "pw-SECRET" not in caplog.text
@@ -443,29 +412,29 @@ def test_fill_failures_say_only_what_is_safe(
     ],
 )
 def test_a_tab_that_cannot_be_read(
-    socket_path: str, granted: Any, error: Exception, expected: str
+    socket_path: str, error: Exception, expected: str
 ) -> None:
     fill, site = FakeFill(), FakeSite(error)
-    [reply] = _fill_replies(socket_path, granted, FakeVault(), fill, site=site)
+    [reply] = _fill_replies(socket_path, FakeVault(), fill, site=site)
     assert reply == {"ok": False, "error": expected}
     assert fill.calls == []
 
 
 def test_a_slow_fill_times_out(
-    socket_path: str, granted: Any, monkeypatch: pytest.MonkeyPatch
+    socket_path: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def forever(session: str, login: Any) -> str:
         await asyncio.sleep(30)
         return "logged_in"
 
     monkeypatch.setattr(bw_broker, "FILL_TIMEOUT_SECONDS", 0.05)
-    [reply] = _fill_replies(socket_path, granted, FakeVault(), forever)
+    [reply] = _fill_replies(socket_path, FakeVault(), forever)
     assert reply == {"ok": False, "error": "error: the fill timed out"}
 
 
-def test_another_user_cannot_fill(socket_path: str, granted: Any) -> None:
+def test_another_user_cannot_fill(socket_path: str) -> None:
     vault, fill = FakeVault(), FakeFill()
-    [reply] = _fill_replies(socket_path, granted, vault, fill, uid=os.getuid() + 1)
+    [reply] = _fill_replies(socket_path, vault, fill, uid=os.getuid() + 1)
     assert reply == {"ok": False, "error": bw_broker.REFUSED}
     assert vault.calls == 0 and fill.calls == []
 
@@ -496,19 +465,12 @@ def test_tab_filler_without_a_reachable_tab(tmp_path: Path, with_host: bool) -> 
         shutil.rmtree(directory)
 
 
-def _status_of(request_id: str, session: str = "s1") -> bytes:
-    request = {"op": "vault_status", "id": request_id, "session": session}
-    return json.dumps(request).encode() + b"\n"
-
-
 class Broker:
-    """A served broker whose approvals start empty."""
+    """A served broker that writes an audit log."""
 
     def __init__(self, path: str, directory: Path) -> None:
         self.path = path
-        self.directory = directory / "approvals"
-        self.clock = Clock()
-        self.approvals = _approvals(self.directory, self.clock)
+        self.log = directory / "audit.jsonl"
         self.vault, self.fill, self.site = FakeVault(), FakeFill(), FakeSite()
         self.write: Any = FakeWrite(self.vault.events)
         self.limit: Any = None
@@ -522,24 +484,17 @@ class Broker:
             self.fill,
             self.limit,
             self.site,
-            self.approvals,
+            bw_broker.Audit(self.log),
             self.write,
         )
 
     async def ask(self, data: bytes) -> dict[str, Any]:
         return await asyncio.to_thread(_ask, self.path, data)
 
-    async def pending(self) -> str:
-        """A fill that needs the owner; the id to approve."""
-        reply = await self.ask(FILL)
-        assert reply["status"] == "pending", reply
-        return str(reply["id"])
-
     def audit(self) -> list[dict[str, Any]]:
-        path = self.directory / "audit.jsonl"
-        if not path.exists():
+        if not self.log.exists():
             return []
-        return [json.loads(line) for line in path.read_text().splitlines()]
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
 
 
 @pytest.fixture
@@ -547,60 +502,7 @@ def broker(socket_path: str, tmp_path: Path) -> Broker:
     return Broker(socket_path, tmp_path)
 
 
-def test_a_fill_without_approval_is_pending(broker: Broker) -> None:
-    async def scenario() -> None:
-        reply = await broker.ask(FILL)
-        request_id = reply["id"]
-        assert reply == {
-            "ok": True,
-            "status": "pending",
-            "id": request_id,
-            "link": f"{APPROVAL_URL}/approve/{request_id}",
-        }
-        assert await broker.ask(_status_of(request_id)) == reply
-
-    broker.run(scenario)
-    assert broker.fill.calls == []
-
-
-def test_approved_once_is_filled_by_vault_status_once(broker: Broker) -> None:
-    async def scenario() -> None:
-        request_id = await broker.pending()
-        broker.approvals.approve(request_id, bw_approvals.ONCE)
-        assert broker.fill.calls == []
-        reply = await broker.ask(_status_of(request_id))
-        assert reply == {"ok": True, "status": "logged_in"}
-        again = await broker.ask(_status_of(request_id))
-        assert again == {"ok": False, "error": f"error: {bw_approvals.USED}"}
-        await broker.pending()  # "once" grants nothing further
-
-    broker.run(scenario)
-    pinned = dataclasses.replace(LOGIN, approved_site="https://example.com")
-    assert broker.fill.calls == [("s1", pinned)]
-
-
-def test_always_needs_no_prompt_until_it_lapses_or_is_revoked(
-    broker: Broker,
-) -> None:
-    async def scenario() -> None:
-        request_id = await broker.pending()
-        broker.approvals.approve(request_id, bw_approvals.ALWAYS)
-        assert (await broker.ask(_status_of(request_id)))["status"] == "logged_in"
-        assert (await broker.ask(FILL))["status"] == "logged_in"
-        broker.clock.now += bw_approvals.ALWAYS_SECONDS + 1
-        request_id = await broker.pending()
-        broker.approvals.approve(request_id, bw_approvals.ALWAYS)
-        assert (await broker.ask(FILL))["status"] == "logged_in"
-        [entry] = broker.approvals.list_standing()
-        assert entry["last_used"] == broker.clock.now
-        assert broker.approvals.revoke("id-1")
-        await broker.pending()
-
-    broker.run(scenario)
-    assert len(broker.fill.calls) == 3
-
-
-def test_the_wrong_site_asks_for_no_approval(broker: Broker) -> None:
+def test_a_fill_on_another_site_is_refused(broker: Broker) -> None:
     broker.site.url = "https://evil.test/login"
 
     async def scenario() -> None:
@@ -618,7 +520,7 @@ def _with_passkey(rp_id: str, password: str = "") -> Any:
     return dataclasses.replace(LOGIN, password=password, passkey=passkey)
 
 
-def test_a_passkey_for_another_site_asks_for_no_approval(broker: Broker) -> None:
+def test_a_passkey_for_another_site_is_refused(broker: Broker) -> None:
     broker.vault.found = _with_passkey("other.example")
 
     async def scenario() -> None:
@@ -636,96 +538,16 @@ def test_a_passkey_for_another_site_asks_for_no_approval(broker: Broker) -> None
     [("example.com", ""), ("other.example", "pw-SECRET")],
     ids=["passkey-for-the-site", "password-besides-another-sites-passkey"],
 )
-def test_a_login_the_tabs_site_can_take_asks_for_approval(
+def test_a_login_the_tabs_site_can_take_is_filled(
     broker: Broker, rp_id: str, password: str
 ) -> None:
     broker.vault.found = _with_passkey(rp_id, password)
 
     async def scenario() -> None:
-        await broker.pending()
+        assert await broker.ask(FILL) == {"ok": True, "status": "logged_in"}
 
     broker.run(scenario)
-    assert broker.fill.calls == []
-
-
-def test_the_site_is_checked_again_when_the_approval_is_used(
-    broker: Broker,
-) -> None:
-    async def scenario() -> None:
-        request_id = await broker.pending()
-        broker.approvals.approve(request_id, bw_approvals.ONCE)
-        broker.site.url = "https://evil.test/login"
-        reply = await broker.ask(_status_of(request_id))
-        assert "not one of the item's sites" in reply["error"]
-        broker.site.url = "https://example.com/"
-        assert (await broker.ask(_status_of(request_id)))["ok"] is False  # spent
-
-    broker.run(scenario)
-    assert broker.fill.calls == []
-
-
-@pytest.mark.parametrize("choice", [bw_approvals.ONCE, bw_approvals.ALWAYS])
-def test_an_approval_does_not_follow_the_tab_to_another_of_the_items_sites(
-    broker: Broker, choice: str
-) -> None:
-    other = bw_match.ItemUri("https://other.example.org")
-    broker.vault.found = dataclasses.replace(LOGIN, uris=(*LOGIN.uris, other))
-
-    async def scenario() -> None:
-        request_id = await broker.pending()
-        broker.approvals.approve(request_id, choice)
-        broker.site.url = "https://other.example.org/login"
-        reply = await broker.ask(_status_of(request_id))
-        assert reply == {
-            "ok": False,
-            "error": "error: this tab is on https://other.example.org, but the fill "
-            "was approved for https://example.com; ask again",
-        }
-
-    broker.run(scenario)
-    assert broker.fill.calls == []
-
-
-@pytest.mark.parametrize("state", ["pending", "approved"])
-def test_another_session_cannot_use_an_approval(broker: Broker, state: str) -> None:
-    async def scenario() -> None:
-        request_id = await broker.pending()
-        if state == "approved":
-            broker.approvals.approve(request_id, bw_approvals.ONCE)
-        reply = await broker.ask(_status_of(request_id, "s2"))
-        assert reply == {"ok": False, "error": f"error: {bw_approvals.UNKNOWN}"}
-        assert (await broker.ask(_status_of(request_id)))["ok"] is True
-
-    broker.run(scenario)
-    assert all(session == "s1" for session, _ in broker.fill.calls)
-
-
-def test_an_expired_or_made_up_id_is_refused(broker: Broker) -> None:
-    async def scenario() -> None:
-        request_id = await broker.pending()
-        broker.approvals.approve(request_id, bw_approvals.ONCE)
-        broker.clock.now += bw_approvals.REQUEST_SECONDS + 1
-        for asked in (request_id, "made-up"):
-            reply = await broker.ask(_status_of(asked))
-            assert reply == {"ok": False, "error": f"error: {bw_approvals.UNKNOWN}"}
-
-    broker.run(scenario)
-    assert broker.fill.calls == []
-
-
-def test_an_approval_does_not_follow_the_name_to_another_item(
-    broker: Broker,
-) -> None:
-    async def scenario() -> None:
-        request_id = await broker.pending()
-        broker.approvals.approve(request_id, bw_approvals.ALWAYS)
-        broker.vault.found = dataclasses.replace(LOGIN, item_id="id-2")
-        reply = await broker.ask(_status_of(request_id))
-        assert reply == {"ok": False, "error": bw_broker.ITEM_CHANGED}
-        await broker.pending()  # nor does the standing approval
-
-    broker.run(scenario)
-    assert broker.fill.calls == []
+    assert len(broker.fill.calls) == 1
 
 
 def test_a_login_without_an_id_is_refused(broker: Broker) -> None:
@@ -738,86 +560,28 @@ def test_a_login_without_an_id_is_refused(broker: Broker) -> None:
     assert broker.audit() == [] and broker.fill.calls == []
 
 
-def test_every_step_is_audited_without_secrets(
-    broker: Broker, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_each_use_is_audited(broker: Broker, caplog: pytest.LogCaptureFixture) -> None:
     async def scenario() -> None:
-        request_id = await broker.pending()
-        broker.approvals.approve(request_id, bw_approvals.ONCE)
-        await broker.ask(_status_of(request_id))
+        for data in (FILL, _run_of(), CREATE, ROTATE):
+            assert (await broker.ask(data))["ok"]
 
     with caplog.at_level(logging.DEBUG):
         broker.run(scenario)
     lines = broker.audit()
-    assert [(line["event"], line["approval"]) for line in lines] == [
-        ("requested", None),
-        ("approved", "once"),
-        ("fill", "once"),
+    assert [
+        (line["event"], line["item"], line["item_id"], line["site"]) for line in lines
+    ] == [
+        ("fill", "Example", "id-1", "https://example.com"),
+        ("run", "Example", "id-1", ""),
+        ("create", "New", "", "https://example.com"),
+        ("rotate", "Example", "id-1", "https://example.com"),
     ]
-    for line in lines:
-        assert line["item"] == "Example"
-        assert line["site"] == "https://example.com"
-        assert line["session"] == "s1"
-        assert line["time"].startswith("2027-01-15T08:00:00")
-    assert "pw-SECRET" not in (broker.directory / "audit.jsonl").read_text()
-    assert "pw-SECRET" not in caplog.text
-
-
-@pytest.mark.parametrize(
-    "flags",
-    [
-        [],
-        ["--approvals", "/tmp/a"],
-        ["--approval-url", "https://box.example.ts.net/bitwarden"],
-        ["--approvals", "/tmp/a", "--approval-url", "http://box.example.ts.net/"],
-        ["--approvals", "/tmp/a", "--approval-url", "box.example.ts.net"],
-    ],
-    ids=["neither", "no-url", "no-dir", "not-https", "not-a-url"],
-)
-def test_filling_without_approvals_refuses_to_start(
-    flags: list[str], capsys: pytest.CaptureFixture[str]
-) -> None:
-    required = [
-        "--socket",
-        "/nowhere",
-        "--allowed-uid",
-        "1",
-        "--credentials",
-        "/nowhere",
-        "--bw",
-        "bw",
-        "--server-url",
-        "https://vault",
-        "--appdata",
-        "/nowhere",
-    ]
-    with pytest.raises(SystemExit) as stopped:
-        bw_broker.main([*required, "--tab-socket", "/nowhere", *flags])
-    assert stopped.value.code == 2
-    assert "--approval" in capsys.readouterr().err
-
-
-def test_a_pin_on_the_page_lets_vault_status_fill(
-    broker: Broker, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(bw_approvals, "PIN_ITERATIONS", 1000)
-    broker.approvals.set_pin("123456")
-    page = TestClient(build_app(broker.approvals, bw_approvals.PIN))
-
-    async def scenario() -> None:
-        request_id = await broker.pending()
-        reply = await asyncio.to_thread(
-            page.post,
-            f"/approve/{request_id}",
-            json={"choice": "once", "pin": "123456"},
-            headers={"Origin": broker.approvals.origin},
-        )
-        assert reply.status_code == 200
-        status = await broker.ask(_status_of(request_id))
-        assert status == {"ok": True, "status": "logged_in"}
-
-    broker.run(scenario)
-    assert len(broker.fill.calls) == 1
+    assert all(line["session"] == "s1" and line["time"] for line in lines)
+    assert stat.S_IMODE(broker.log.stat().st_mode) == 0o600
+    text = broker.log.read_text()
+    for secret in ("pw-SECRET", *broker.vault.passwords):
+        assert secret not in text
+        assert secret not in caplog.text
 
 
 def _run_of(**change: str) -> bytes:
@@ -842,85 +606,18 @@ def _ran(value: str = "pw-SECRET") -> dict[str, Any]:
     }
 
 
-def test_an_unapproved_run_is_pending_and_hands_out_nothing(broker: Broker) -> None:
-    async def scenario() -> None:
-        reply = await broker.ask(_run_of(field="pin"))
-        request_id = reply["id"]
-        assert reply == {
-            "ok": True,
-            "status": "pending",
-            "id": request_id,
-            "link": f"{APPROVAL_URL}/approve/{request_id}",
-        }
-        assert await broker.ask(_status_of(request_id)) == reply
-        found = broker.approvals.get(request_id)
-        assert (found.action, found.var, found.command, found.field) == (
-            bw_approvals.RUN,
-            "TOKEN",
-            "echo hi",
-            "pin",
-        )
-
-    broker.run(scenario)
-    assert [line["event"] for line in broker.audit()] == ["requested"]
-
-
-def test_a_run_approved_once_is_handed_out_once(
+def test_a_run_is_handed_the_secret_each_time(
     broker: Broker, caplog: pytest.LogCaptureFixture
 ) -> None:
     async def scenario() -> None:
-        request_id = (await broker.ask(_run_of()))["id"]
-        broker.approvals.approve(request_id, bw_approvals.ONCE)
-        assert await broker.ask(_status_of(request_id)) == _ran()
-        again = await broker.ask(_status_of(request_id))
-        assert again == {"ok": False, "error": f"error: {bw_approvals.USED}"}
-        assert (await broker.ask(_run_of()))["status"] == "pending"
+        assert await broker.ask(_run_of()) == _ran()
+        assert await broker.ask(_run_of(field="pin")) == _ran("field-SECRET")
 
     with caplog.at_level(logging.DEBUG):
         broker.run(scenario)
-    assert [(line["event"], line["approval"]) for line in broker.audit()] == [
-        ("requested", None),
-        ("approved", "once"),
-        ("run", "once"),
-        ("requested", None),
-    ]
-    assert "SECRET" not in (broker.directory / "audit.jsonl").read_text()
-    assert "SECRET" not in caplog.text
-
-
-def test_a_standing_run_grant_runs_at_once(broker: Broker) -> None:
-    async def scenario() -> None:
-        request_id = (await broker.ask(_run_of()))["id"]
-        broker.approvals.approve(request_id, bw_approvals.ALWAYS)
-        assert await broker.ask(_status_of(request_id)) == _ran()
-        broker.clock.now += 5
-        assert await broker.ask(_run_of(field="pin")) == _ran("field-SECRET")
-        [entry] = broker.approvals.list_standing()
-        assert entry["last_used"] == broker.clock.now
-        await broker.pending()  # a run grant is no fill grant
-
-    broker.run(scenario)
     assert broker.fill.calls == []
-
-
-def test_a_fill_grant_is_no_run_grant(socket_path: str, granted: Any) -> None:
-    replies: list[dict[str, Any]] = []
-
-    async def scenario() -> None:
-        replies.append(await asyncio.to_thread(_ask, socket_path, _run_of()))
-
-    _serve(
-        socket_path,
-        os.getuid(),
-        FakeVault(),
-        scenario,
-        FakeFill(),
-        None,
-        FakeSite(),
-        granted,
-    )
-    assert replies[0]["status"] == "pending"
-    assert "value" not in replies[0]
+    assert "SECRET" not in broker.log.read_text()
+    assert "SECRET" not in caplog.text
 
 
 def test_a_missing_field_is_an_error(broker: Broker) -> None:
@@ -932,54 +629,28 @@ def test_a_missing_field_is_an_error(broker: Broker) -> None:
     assert broker.audit() == []
 
 
-def test_a_run_approval_does_not_follow_the_name_to_another_item(
-    broker: Broker,
-) -> None:
+def test_runs_are_rate_limited_before_the_vault(broker: Broker) -> None:
+    broker.limit = bw_broker.FillLimit(1)
+
     async def scenario() -> None:
-        request_id = (await broker.ask(_run_of()))["id"]
-        broker.approvals.approve(request_id, bw_approvals.ALWAYS)
-        broker.vault.found = dataclasses.replace(LOGIN, item_id="id-2")
-        reply = await broker.ask(_status_of(request_id))
-        assert reply == {"ok": False, "error": bw_broker.ITEM_CHANGED}
-        assert (await broker.ask(_run_of()))["status"] == "pending"
+        assert (await broker.ask(_run_of()))["ok"]
+        assert await broker.ask(_run_of()) == {
+            "ok": False,
+            "error": bw_broker.RATE_LIMITED.format(n=1),
+        }
 
     broker.run(scenario)
+    assert len(broker.vault.secrets_asked) == 1
 
 
-def test_runs_are_rate_limited_before_the_vault(socket_path: str, granted: Any) -> None:
-    vault = FakeVault()
-    replies: list[dict[str, Any]] = []
-
-    async def scenario() -> None:
-        for _ in range(2):
-            replies.append(await asyncio.to_thread(_ask, socket_path, _run_of()))
-
-    limit = bw_broker.FillLimit(1)
-    _serve(
-        socket_path,
-        os.getuid(),
-        vault,
-        scenario,
-        FakeFill(),
-        limit,
-        FakeSite(),
-        granted,
-    )
-    assert replies[1] == {"ok": False, "error": bw_broker.RATE_LIMITED.format(n=1)}
-    assert len(vault.secrets_asked) == 1
-
-
-def _approved_fill(broker: Broker, counter: int, password: str) -> dict[str, Any]:
-    """Approve a passkey login once; the reply of the ``vault_status`` running it."""
+def _passkey_fill(broker: Broker, counter: int, password: str) -> dict[str, Any]:
+    """The reply to filling a login with a passkey at ``counter``."""
     passkey = bw_passkey.SitePasskey("cred", "example.com", "", counter, "key-SECRET")
     broker.vault.found = dataclasses.replace(LOGIN, password=password, passkey=passkey)
     replies: list[dict[str, Any]] = []
 
     async def scenario() -> None:
-        request_id = await broker.pending()
-        assert broker.vault.counted == []  # nothing is used before the owner says so
-        broker.approvals.approve(request_id, bw_approvals.ONCE)
-        replies.append(await broker.ask(_status_of(request_id)))
+        replies.append(await broker.ask(FILL))
 
     broker.run(scenario)
     return replies[0]
@@ -991,7 +662,7 @@ def _approved_fill(broker: Broker, counter: int, password: str) -> dict[str, Any
 def test_a_passkeys_use_is_saved_before_it_signs(
     broker: Broker, counter: int, counted: int, sent: int
 ) -> None:
-    assert _approved_fill(broker, counter, "") == {"ok": True, "status": "logged_in"}
+    assert _passkey_fill(broker, counter, "") == {"ok": True, "status": "logged_in"}
     assert len(broker.vault.counted) == counted
     [(_, login)] = broker.fill.calls
     assert login.passkey.counter == sent  # as the vault had it just now
@@ -999,7 +670,7 @@ def test_a_passkeys_use_is_saved_before_it_signs(
 
 def test_an_unsaved_count_signs_nothing(broker: Broker) -> None:
     broker.vault.read_only = True
-    reply = _approved_fill(broker, 5, "")
+    reply = _passkey_fill(broker, 5, "")
     assert reply["ok"] is False
     assert "edit access" in reply["error"]
     assert broker.fill.calls == []
@@ -1007,50 +678,23 @@ def test_an_unsaved_count_signs_nothing(broker: Broker) -> None:
 
 def test_an_unsaved_count_leaves_the_password(broker: Broker) -> None:
     broker.vault.read_only = True
-    assert _approved_fill(broker, 5, "pw-SECRET")["status"] == "logged_in"
+    assert _passkey_fill(broker, 5, "pw-SECRET")["status"] == "logged_in"
     [(_, login)] = broker.fill.calls
     assert (login.password, login.passkey) == ("pw-SECRET", None)
 
 
 CREATE = (
     b'{"op":"vault_create_login","item":"New","username":"bob@example.com",'
-    b'"session":"s1"}\n'
+    b'"site":"https://example.com","session":"s1"}\n'
 )
 ROTATE = b'{"op":"vault_rotate","item":"Example","session":"s1"}\n'
 
 
-async def _approved(
-    broker: Broker, data: bytes, choice: str = bw_approvals.ONCE
-) -> dict[str, Any]:
-    """Ask, approve, and follow up with ``vault_status``."""
-    reply = await broker.ask(data)
-    assert reply["status"] == "pending", reply
-    broker.approvals.approve(reply["id"], choice)
-    return await broker.ask(_status_of(reply["id"]))
-
-
-def test_a_create_without_approval_is_pending(broker: Broker) -> None:
-    async def scenario() -> None:
-        reply = await broker.ask(CREATE)
-        assert reply["status"] == "pending", reply
-        request = broker.approvals.get(reply["id"])
-        assert (request.action, request.item, request.site, request.username) == (
-            bw_approvals.CREATE,
-            "New",
-            "https://example.com",
-            "bob@example.com",
-        )
-        assert await broker.ask(_status_of(reply["id"])) == reply
-
-    broker.run(scenario)
-    assert broker.vault.events == []
-
-
-def test_an_approved_create_saves_and_then_fills(broker: Broker) -> None:
+def test_a_create_saves_and_then_fills(broker: Broker) -> None:
     replies: list[dict[str, Any]] = []
 
     async def scenario() -> None:
-        replies.append(await _approved(broker, CREATE))
+        replies.append(await broker.ask(CREATE))
 
     broker.run(scenario)
     assert replies == [{"ok": True, "status": "created"}]
@@ -1068,22 +712,7 @@ def test_an_approved_create_saves_and_then_fills(broker: Broker) -> None:
     assert login.password not in json.dumps(replies)
 
 
-def test_an_always_create_covers_the_next_sign_up_on_that_site(
-    broker: Broker,
-) -> None:
-    async def scenario() -> None:
-        reply = await _approved(broker, CREATE, bw_approvals.ALWAYS)
-        assert reply["status"] == "created"
-        assert (await broker.ask(CREATE))["status"] == "created"
-        assert (await broker.ask(ROTATE))["status"] == "pending"
-        broker.site.url = "https://other.test/signup"
-        assert (await broker.ask(CREATE))["status"] == "pending"
-
-    broker.run(scenario)
-    assert len(broker.write.calls) == 2
-
-
-def test_a_create_with_a_taken_name_asks_nothing(broker: Broker) -> None:
+def test_a_create_with_a_taken_name_is_refused(broker: Broker) -> None:
     async def scenario() -> None:
         reply = await broker.ask(CREATE.replace(b'"New"', b'"Example"'))
         assert reply == {"ok": False, "error": bw_broker.EXISTS.format(name="Example")}
@@ -1091,6 +720,32 @@ def test_a_create_with_a_taken_name_asks_nothing(broker: Broker) -> None:
 
     broker.run(scenario)
     assert broker.audit() == [] and broker.vault.events == []
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://evil.test/signup",
+        "http://example.com/signup",
+        "https://www.example.com/signup",
+        "https://example.com:8443/signup",
+    ],
+)
+def test_a_create_is_refused_off_the_site_on_its_card(broker: Broker, url: str) -> None:
+    broker.site.url = url  # the tab moved while the card waited
+    origin = bw_match.origin(url)
+
+    async def scenario() -> None:
+        assert await broker.ask(CREATE) == {
+            "ok": False,
+            "error": bw_broker.WRONG_SITE.format(
+                tab=origin, site="https://example.com"
+            ),
+        }
+
+    broker.run(scenario)
+    assert broker.audit() == [] and broker.vault.events == []
+    assert broker.write.checked == []
 
 
 def test_a_create_needs_a_web_page(broker: Broker) -> None:
@@ -1110,7 +765,7 @@ def test_a_create_that_cannot_be_saved_touches_no_form(broker: Broker) -> None:
     broker.vault.save_error = bw_vault.VaultUnavailable("bw create failed (exit 1)")
 
     async def scenario() -> None:
-        assert await _approved(broker, CREATE) == {
+        assert await broker.ask(CREATE) == {
             "ok": False,
             "error": bw_broker.CREATE_SAVE_FAILED.format(item="New"),
         }
@@ -1136,7 +791,7 @@ def test_a_sign_up_that_fails_says_the_login_is_saved(
     broker.write.error = error
 
     async def scenario() -> None:
-        assert await _approved(broker, CREATE) == {
+        assert await broker.ask(CREATE) == {
             "ok": False,
             "error": bw_broker.CREATE_SITE_FAILED.format(
                 item="New", site="https://example.com", reason=reason
@@ -1147,29 +802,9 @@ def test_a_sign_up_that_fails_says_the_login_is_saved(
     assert "pw-SECRET" not in caplog.text
 
 
-def test_a_create_does_not_follow_the_tab_to_another_site(broker: Broker) -> None:
+def test_a_rotate_saves_and_then_changes_the_site(broker: Broker) -> None:
     async def scenario() -> None:
-        request_id = (await broker.ask(CREATE))["id"]
-        broker.approvals.approve(request_id, bw_approvals.ONCE)
-        broker.site.url = "https://other.test/signup"
-        assert await broker.ask(_status_of(request_id)) == {
-            "ok": False,
-            "error": "error: this tab is on https://other.test, but the sign-up was "
-            "approved for https://example.com; ask again",
-        }
-
-    broker.run(scenario)
-    assert broker.vault.events == []
-
-
-def test_an_approved_rotate_saves_and_then_changes_the_site(broker: Broker) -> None:
-    async def scenario() -> None:
-        reply = await broker.ask(ROTATE)
-        assert reply["status"] == "pending", reply
-        assert broker.vault.events == []
-        broker.approvals.approve(reply["id"], bw_approvals.ONCE)
-        done = await broker.ask(_status_of(reply["id"]))
-        assert done == {"ok": True, "status": "rotated"}
+        assert await broker.ask(ROTATE) == {"ok": True, "status": "rotated"}
 
     broker.run(scenario)
     assert broker.vault.events == ["save", "write"]
@@ -1177,14 +812,13 @@ def test_an_approved_rotate_saves_and_then_changes_the_site(broker: Broker) -> N
     assert (session, old) == ("s1", "pw-SECRET")
     assert [login.password] == broker.vault.passwords
     assert len(login.password) == 24
-    assert login.approved_site == "https://example.com"
 
 
 def test_a_rotate_whose_site_change_fails_says_how_to_recover(broker: Broker) -> None:
     broker.write.error = bw_fill.FillError("x")
 
     async def scenario() -> None:
-        assert await _approved(broker, ROTATE) == {
+        assert await broker.ask(ROTATE) == {
             "ok": False,
             "error": bw_broker.ROTATE_SITE_FAILED.format(
                 item="Example", site="https://example.com", reason="x"
@@ -1199,7 +833,7 @@ def test_a_rotate_that_cannot_be_saved_leaves_the_site_alone(broker: Broker) -> 
     broker.vault.save_error = bw_vault.VaultUnavailable("bw edit failed (exit 1)")
 
     async def scenario() -> None:
-        assert await _approved(broker, ROTATE) == {
+        assert await broker.ask(ROTATE) == {
             "ok": False,
             "error": bw_broker.ROTATE_SAVE_FAILED.format(item="Example"),
         }
@@ -1208,37 +842,50 @@ def test_a_rotate_that_cannot_be_saved_leaves_the_site_alone(broker: Broker) -> 
     assert broker.write.calls == []
 
 
-def test_a_fill_always_does_not_cover_a_rotate(broker: Broker) -> None:
+def test_a_second_rotate_of_an_item_under_way_is_refused(broker: Broker) -> None:
+    started, release = asyncio.Event(), asyncio.Event()
+    inner = broker.write
+
+    class Held:
+        async def check(self, session: str, login: Any, mode: str) -> None:
+            await inner.check(session, login, mode)
+
+        async def __call__(self, session: str, login: Any, old: str | None) -> None:
+            started.set()
+            await release.wait()
+            await inner(session, login, old)
+
+    broker.write = Held()
+
     async def scenario() -> None:
-        reply = await _approved(broker, FILL, bw_approvals.ALWAYS)
-        assert reply["status"] == "logged_in"
-        assert (await broker.ask(ROTATE))["status"] == "pending"
-        assert broker.vault.events == []
-        reply = await _approved(broker, ROTATE, bw_approvals.ALWAYS)
-        assert reply["status"] == "rotated"
+        first = asyncio.create_task(broker.ask(ROTATE))
+        await started.wait()
+        assert await broker.ask(ROTATE) == {
+            "ok": False,
+            "error": f"error: {bw_broker.ROTATE_BUSY}",
+        }
+        release.set()
+        assert await first == {"ok": True, "status": "rotated"}
+        assert (await broker.ask(ROTATE))["status"] == "rotated"  # free again
+
+    broker.run(scenario)
+    assert len(broker.vault.passwords) == 2
+
+
+@pytest.mark.parametrize(
+    "error",
+    [bw_vault.EditUnconfirmed("bw edit failed (exit 1)"), RuntimeError("pw-SECRET")],
+    ids=["edit-unconfirmed", "unknown"],
+)
+def test_a_rotate_that_failed_frees_the_item(broker: Broker, error: Exception) -> None:
+    broker.vault.save_error = error
+
+    async def scenario() -> None:
+        assert (await broker.ask(ROTATE))["ok"] is False
+        broker.vault.save_error = None
         assert (await broker.ask(ROTATE))["status"] == "rotated"
 
     broker.run(scenario)
-    assert len(broker.write.calls) == 2
-
-
-def test_a_rotate_is_audited_without_secrets(
-    broker: Broker, caplog: pytest.LogCaptureFixture
-) -> None:
-    async def scenario() -> None:
-        await _approved(broker, ROTATE)
-
-    with caplog.at_level(logging.DEBUG):
-        broker.run(scenario)
-    assert [(line["event"], line["approval"]) for line in broker.audit()] == [
-        ("requested", None),
-        ("approved", "once"),
-        ("rotate", "once"),
-    ]
-    text = (broker.directory / "audit.jsonl").read_text()
-    for secret in ("pw-SECRET", *broker.vault.passwords):
-        assert secret not in text
-        assert secret not in caplog.text
 
 
 def test_writes_count_against_the_rate_limit(broker: Broker) -> None:
@@ -1275,73 +922,13 @@ def test_a_page_without_the_form_leaves_the_vault_alone(
     broker.write.no_form = bw_fill.FillError("no form here")
 
     async def scenario() -> None:
-        reply = await _approved(broker, data, bw_approvals.ALWAYS)
+        reply = await broker.ask(data)
         assert reply == {"ok": False, "error": "error: no form here"}
-        assert await broker.ask(data) == reply  # under "always", any number of times
+        assert await broker.ask(data) == reply  # nothing is left marked under way
 
     broker.run(scenario)
     assert broker.vault.events == [] and broker.write.calls == []
     assert [checked for _, _, checked in broker.write.checked] == [mode, mode]
-    assert not broker.approvals.unfinished("id-1")
-
-
-def test_after_a_failed_rotate_no_standing_or_older_approval_rotates_again(
-    broker: Broker,
-) -> None:
-    async def scenario() -> None:
-        older = (await broker.ask(ROTATE))["id"]
-        broker.approvals.approve(older, bw_approvals.ONCE)
-        broker.write.error = bw_fill.FillError("x")
-        reply = await _approved(broker, ROTATE, bw_approvals.ALWAYS)
-        assert "vault updated, site not changed" in reply["error"]
-        assert "until the owner approves" in reply["error"]
-        assert await broker.ask(_status_of(older)) == {
-            "ok": False,
-            "error": f"error: {bw_approvals.UNKNOWN}",
-        }
-        for _ in range(3):
-            reply = await broker.ask(ROTATE)
-            assert reply["status"] == "pending", reply
-            assert broker.approvals.get(reply["id"]).action == bw_approvals.RETRY
-
-    broker.run(scenario)
-    assert broker.vault.events == ["save", "write"]
-
-
-def test_an_approved_retry_that_works_unblocks_the_item(broker: Broker) -> None:
-    async def scenario() -> None:
-        broker.write.error = bw_fill.FillError("x")
-        assert not (await _approved(broker, ROTATE, bw_approvals.ALWAYS))["ok"]
-        assert not (await _approved(broker, ROTATE))["ok"]  # the retry fails too
-        broker.write.error = None
-        assert (await _approved(broker, ROTATE))["status"] == "rotated"
-        assert (await broker.ask(ROTATE))["status"] == "rotated"  # "always" again
-
-    broker.run(scenario)
-
-
-@pytest.mark.parametrize(
-    "error,blocked",
-    [
-        (bw_vault.VaultUnavailable("bw get failed (exit 1)"), False),
-        (bw_vault.EditUnconfirmed("bw edit failed (exit 1)"), True),
-        (RuntimeError("pw-SECRET"), True),
-    ],
-    ids=["nothing-sent", "edit-unconfirmed", "unknown"],
-)
-def test_a_save_that_may_have_happened_blocks_the_next_rotate(
-    broker: Broker, error: Exception, blocked: bool
-) -> None:
-    broker.vault.save_error = error
-
-    async def scenario() -> None:
-        reply = await _approved(broker, ROTATE)
-        assert reply["ok"] is False
-        said = "until the owner approves" in reply["error"]
-        assert said == isinstance(error, bw_vault.EditUnconfirmed)
-
-    broker.run(scenario)
-    assert broker.approvals.unfinished("id-1") == blocked
 
 
 def test_a_rotate_leaves_the_items_passkey_out(broker: Broker) -> None:
@@ -1349,7 +936,7 @@ def test_a_rotate_leaves_the_items_passkey_out(broker: Broker) -> None:
     broker.vault.found = dataclasses.replace(LOGIN, passkey=passkey)
 
     async def scenario() -> None:
-        assert (await _approved(broker, ROTATE))["status"] == "rotated"
+        assert (await broker.ask(ROTATE))["status"] == "rotated"
 
     broker.run(scenario)
     [(_, checked, _)] = broker.write.checked
@@ -1382,23 +969,20 @@ def test_the_relay_outlasts_the_slowest_password_change(
         return await bw(args, env, stdin)
 
     vault = bw_vault.BwVault("bw", tmp_path, "u", CREDS, 300, runner=longest_way)
-    approvals = _approvals(tmp_path / "approvals")
     site, write = FakeSite(), FakeWrite([])
     write.error = bw_fill.FillError("x")
     steps: list[int] = []
 
     async def scenario() -> None:
-        reply = await asyncio.to_thread(_ask, socket_path, ROTATE)
-        approvals.approve(reply["id"], bw_approvals.ONCE)
         before = len(ran), len(site.calls) + len(write.checked) + len(write.calls)
-        done = await asyncio.to_thread(_ask, socket_path, _status_of(reply["id"]))
+        done = await asyncio.to_thread(_ask, socket_path, ROTATE)
         assert done["error"].startswith("error: vault updated, site not changed")
         after = len(ran), len(site.calls) + len(write.checked) + len(write.calls)
         steps.extend(a - b for a, b in zip(after, before, strict=True))
 
     async def go() -> None:
         async with await bw_broker.serve(
-            socket_path, os.getuid(), vault, FakeFill(), None, site, approvals, write
+            socket_path, os.getuid(), vault, FakeFill(), None, site, None, write
         ):
             await scenario()
 

@@ -63,7 +63,10 @@ Looking is free: navigate, snapshot, screenshot, find, wait, console logs,
 the network request list, listing tabs, minting a login link. **Acting raises
 an approval card** — click, type, fill, key press, select, drag/drop, dialogs,
 file upload, page JS (`browser_evaluate`), and reading one network request in
-full (`browser_network_request`: its headers carry the owner's credentials). The owner can answer "always" per tool.
+full (`browser_network_request`: its headers carry the owner's credentials).
+The owner can answer "always", which covers that tool **on the site your tab is
+on** and no other; on another site the same tool cards again, and so does a
+call whose page moved to another site while its card waited.
 `browser_run_code_unsafe` is refused outright (it runs code in the server's own
 process). Say what you are about to do and why before an action, so the card
 makes sense.

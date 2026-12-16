@@ -120,8 +120,10 @@ answers, so the flow is predictable and nothing is assumed silently:
    ```
    uv run python skills/google-workspace/scripts/tool_gate.py approved-yaml
    ```
-   and merge that `gate.approved` block into `config.yaml` (keep any existing
-   entries), then `restart`. **Write tools are deliberately never added.** Under
+   and merge that `gate` block (`approved` and `always_scope`) into `config.yaml`
+   (keep any existing entries), then `restart`. The `always_scope` entry makes an
+   owner's "always" on a send cover only those `to` / `cc` / `bcc` recipients: a
+   send to anyone else cards again. **Write tools are deliberately never added.** Under
    chief's default-ask, empty-list posture a tool that is not on the approve set
    raises the card every time — so sending mail, creating/modifying events, and
    Drive/download writes all require an explicit owner "yes" until the owner

@@ -27,9 +27,6 @@ def _options(**changes: Any) -> Any:
     values: dict[str, Any] = {
         "chief_uid": 1000,
         "server_url": "https://vault.bitwarden.com",
-        "approval_url": "https://box.tail.ts.net/bitwarden",
-        "approval_host": "127.0.0.1",
-        "approval_port": 8132,
         "collection": None,
         "ca_cert": None,
     }
@@ -63,7 +60,7 @@ def test_layout_paths(platform: str, base: str, service_file: str) -> None:
         "state": f"{base}/state",
         "credentials": f"{base}/state/credentials.json",
         "appdata": f"{base}/state/appdata",
-        "approvals": f"{base}/state/approvals",
+        "audit": f"{base}/state/audit.jsonl",
         "broker_socket": f"{base}/sock/broker.sock",
         "tab_socket": f"{base}/tabs/tabs.sock",
         "install_env": f"{base}/install.env",
@@ -89,10 +86,7 @@ def test_broker_argv_carries_the_options() -> None:
         "--server-url": "https://vault.bitwarden.com",
         "--appdata": str(lay.appdata),
         "--tab-socket": str(lay.tab_socket),
-        "--approvals": str(lay.approvals),
-        "--approval-url": "https://box.tail.ts.net/bitwarden",
-        "--approval-port": "8132",
-        "--approval-host": "127.0.0.1",
+        "--audit": str(lay.audit),
     }
 
 
@@ -214,21 +208,6 @@ def test_who_can_write_one_file(
     assert bw_install._can_write(st, 1000, {50}) is writable
 
 
-@pytest.mark.parametrize(
-    ("status", "on"),
-    [
-        ({"Web": {"h:443": {"AllowFunnel": {"h:443": True}}}}, True),
-        ([{"AllowFunnel": {"h:443": True}}], True),
-        ({"AllowFunnel": {"h:443": False}}, False),
-        ({"AllowFunnel": {}}, False),
-        ({}, False),
-        (None, False),
-    ],
-)
-def test_funnel_on(status: object, on: bool) -> None:
-    assert bw_install.funnel_on(status) is on
-
-
 def test_main_vault_warning_counts_only_personal_logins() -> None:
     personal = {"type": 1, "organizationId": None}
     nine = [personal] * 9
@@ -238,6 +217,12 @@ def test_main_vault_warning_counts_only_personal_logins() -> None:
     assert warning is not None
     assert "main vault" in warning and "shared collection" in warning
     assert "10" in warning
+
+
+@pytest.fixture(autouse=True)
+def _no_path_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in bw_install.CHIEF_PATH_ENV:
+        monkeypatch.delenv(name, raising=False)
 
 
 def _config() -> dict[str, Any]:
@@ -251,6 +236,12 @@ def _config() -> dict[str, Any]:
         },
         "gate": {"approved": ["kept"]},
     }
+
+
+def _unwire(config: dict[str, Any]) -> dict[str, Any]:
+    lay = bw_install.layout("linux")
+    out: dict[str, Any] = bw_install.unwire(config, Path("/repo"), lay)
+    return out
 
 
 def _wire(config: dict[str, Any]) -> dict[str, Any]:
@@ -271,24 +262,137 @@ def test_wire_adds_the_server_gate_and_tab_socket() -> None:
             "/repo/skills/bitwarden/scripts/bw_relay.py",
         ],
         "session_context": True,
-        "env": {"BW_BROKER_SOCKET": "/opt/chief-bitwarden/sock/broker.sock"},
+        "env": {
+            "BW_BROKER_SOCKET": "/opt/chief-bitwarden/sock/broker.sock",
+            "BW_ADDED_EXCLUDES": "browser_evaluate,browser_network_request",
+            "BW_CHIEF_ROOT": "/repo",
+        },
     }
     assert out["mcp_servers"]["playwright"]["env"] == {
         "TAB_SOCKET": "/opt/chief-bitwarden/tabs/tabs.sock",
         "TAB_SOCKET_GROUP": "_bwaccess",
         "X": "1",
     }
-    assert out["gate"]["approved"] == [
-        "kept",
-        "mcp_bitwarden_vault_list",
-        "mcp_bitwarden_vault_fill_login",
-        "mcp_bitwarden_vault_create_login",
-        "mcp_bitwarden_vault_rotate",
-        "mcp_bitwarden_vault_status",
-        "mcp_bitwarden_vault_run_with_secret",
-    ]
     assert "typesafe" not in out
     assert _wire(out) == out  # running install again changes nothing
+
+
+def test_wire_pins_chiefs_path_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CHIEF_DB_PATH", "/srv/chief.db")
+    monkeypatch.setenv("CHIEF_SOCKET_PATH", "/run/chief.sock")
+    monkeypatch.setenv("CHIEF_CLASSIFIERS_DIR", "rules")
+    monkeypatch.setenv("CHIEF_SKILLS_DIR", "")
+    monkeypatch.setenv("CHIEF_WEB_PORT", "1")  # not a path
+    wired = _wire(_config())
+    env = wired["mcp_servers"]["bitwarden"]["env"]
+    assert {k: v for k, v in env.items() if "CHIEF" in k} == {
+        "BW_CHIEF_ROOT": "/repo",
+        "CHIEF_DB_PATH": "/srv/chief.db",
+        "CHIEF_SOCKET_PATH": "/run/chief.sock",
+        "CHIEF_CLASSIFIERS_DIR": "rules",
+    }
+    assert "bitwarden" not in _unwire(wired)["mcp_servers"]
+
+
+def test_a_rewire_drops_an_override_no_longer_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CHIEF_PACKAGES_DIR", "/srv/packages")
+    wired = _wire(_config())
+    monkeypatch.delenv("CHIEF_PACKAGES_DIR")
+    assert "CHIEF_PACKAGES_DIR" not in _wire(wired)["mcp_servers"]["bitwarden"]["env"]
+
+
+RUN = "mcp_bitwarden_vault_run_with_secret"
+SAVED = f'{RUN}(item="A", var="TOKEN", command="curl x", field=null)'
+
+
+def test_wire_writes_chiefs_per_tool_approvals() -> None:
+    config = _config()
+    config["gate"] = {
+        # an install from before this gate approved every tool outright
+        "approved": ["kept", RUN, "mcp_bitwarden_vault_rotate", SAVED],
+        "always_scope": {"kept": ["a"]},
+        "always_ask": ["owners_tool"],
+    }
+    out = _wire(config)
+    assert out["gate"] == {
+        "approved": [
+            "kept",
+            SAVED,  # the owner's own "always" stays across a reinstall
+            "mcp_bitwarden_vault_list",
+            "mcp_bitwarden_vault_fill_login",
+        ],
+        "always_scope": {"kept": ["a"], RUN: ["item", "var", "command", "field"]},
+        "always_ask": [
+            "owners_tool",
+            "mcp_bitwarden_vault_create_login",
+            "mcp_bitwarden_vault_rotate",
+        ],
+    }
+    playwright = out["mcp_servers"]["playwright"]
+    assert playwright["exclude_tools"] == [
+        "browser_evaluate",
+        "browser_network_request",
+    ]
+    # Linux hides the broker socket from chief's shell: nothing asks behind it.
+    assert out["shell"] == {"blocked_paths": ["~/.ssh", "/opt/chief-bitwarden/sock"]}
+    assert _wire(out) == out
+
+
+@pytest.mark.parametrize(
+    ("shell", "blocked"),
+    [
+        (None, ["~/.ssh", "/opt/chief-bitwarden/sock"]),
+        ({"sandbox": True}, ["~/.ssh", "/opt/chief-bitwarden/sock"]),
+        ({"blocked_paths": []}, ["/opt/chief-bitwarden/sock"]),
+        ({"blocked_paths": ["~/x"]}, ["~/x", "/opt/chief-bitwarden/sock"]),
+    ],
+)
+def test_wire_hides_the_broker_socket_beside_the_owners_paths(
+    shell: dict[str, Any] | None, blocked: list[str]
+) -> None:
+    config = {**_config(), "shell": shell}
+    out = _wire(config)
+    assert out["shell"]["blocked_paths"] == blocked
+    back = _unwire(out)
+    assert (back.get("shell") or {}).get("blocked_paths") == (shell or {}).get(
+        "blocked_paths"
+    )
+
+
+def test_unwire_restores_only_the_excludes_it_added() -> None:
+    config = _config()
+    config["mcp_servers"]["playwright"]["exclude_tools"] = ["browser_evaluate"]
+    wired = _wire(config)
+    assert wired["mcp_servers"]["playwright"]["exclude_tools"] == [
+        "browser_evaluate",
+        "browser_network_request",
+    ]
+    # A reinstall adds nothing, and still knows what the first one added.
+    out = _unwire(_wire(wired))
+    assert out["mcp_servers"]["playwright"]["exclude_tools"] == ["browser_evaluate"]
+
+
+def test_unwire_drops_the_owners_saved_bitwarden_rules() -> None:
+    wired = _wire(_config())
+    wired["gate"]["approved"].append(SAVED)
+    out = _unwire(wired)
+    assert out["gate"] == {"approved": ["kept"]}
+
+
+def test_a_playwright_reinstall_keeps_the_readback_tools_excluded() -> None:
+    import playwright_tools
+
+    host = playwright_tools.Host(Path("/n/bin"), Path("/repo/.venv/bin/python"), "b")
+    installed = playwright_tools.wire({}, Path("/repo"), host)
+    again = playwright_tools.wire(_wire(installed), Path("/repo"), host)
+    assert again["mcp_servers"]["playwright"]["exclude_tools"] == [
+        "browser_evaluate",
+        "browser_network_request",
+    ]
+    out = _unwire(again)
+    assert "exclude_tools" not in out["mcp_servers"]["playwright"]
 
 
 def test_wire_tools_are_the_relay_tools() -> None:
@@ -327,20 +431,20 @@ def test_a_playwright_reinstall_keeps_the_moved_tab_socket() -> None:
     assert env["TAB_SOCKET_GROUP"] == "_bwaccess"
     assert again["mcp_servers"]["bitwarden"] == wired["mcp_servers"]["bitwarden"]
     # and bitwarden's uninstall still puts it back
-    env = bw_install.unwire(again, Path("/repo"))["mcp_servers"]["playwright"]["env"]
+    env = _unwire(again)["mcp_servers"]["playwright"]["env"]
     assert env == installed["mcp_servers"]["playwright"]["env"]
 
 
 def test_unwire_undoes_wire() -> None:
     config = {**_config(), "typesafe": {"screen_tools": ["web_*"]}}
-    out = bw_install.unwire(_wire(config), Path("/repo"))
+    out = _unwire(_wire(config))
     assert out == config
 
 
 def test_unwire_without_playwright_still_removes_bitwarden() -> None:
     wired = _wire(_config())
     del wired["mcp_servers"]["playwright"]
-    out = bw_install.unwire(wired, Path("/repo"))
+    out = _unwire(wired)
     assert "bitwarden" not in out["mcp_servers"]
     assert out["gate"]["approved"] == ["kept"]
 
@@ -409,7 +513,7 @@ def test_broker_requirements_pin_the_whole_tree_with_hashes() -> None:
         hashes = set(re.findall(r"--hash=(sha256:[0-9a-f]{64})", line))
         pinned[match[1].lower()] = (match[2], hashes)
 
-    tree = _locked_tree(["httpx", "websockets", "starlette", "uvicorn", "webauthn"])
+    tree = _locked_tree(["httpx", "websockets"])
     assert set(pinned) == set(tree)
     for name, (pin, hashes) in pinned.items():
         package = tree[name]
@@ -441,3 +545,25 @@ def test_the_root_install_takes_only_what_the_locks_hash() -> None:
     assert "--only-binary :all:" in pip
     (npm,) = [line for line in script.splitlines() if line.startswith("npm ")]
     assert npm.startswith("npm ci ") and "--ignore-scripts" in npm
+
+
+def test_no_broker_approval_code_remains() -> None:
+    """Approvals are chief's gate's now (#44): no page, PIN or Tailscale left."""
+    package = repo_root() / "bitwarden"
+    files = [
+        path
+        for path in package.rglob("*")
+        if path.is_file() and "__pycache__" not in path.parts
+    ]
+    assert not [path for path in files if path.name.startswith("bw_approval")]
+    gone = re.compile(
+        r"tailscale|approval-url|approval_url|approval-port|set-pin|bw_approval", re.I
+    )
+    # ``data/`` is the Public Suffix List, verbatim: it names Tailscale's domains.
+    left = [
+        str(path.relative_to(package))
+        for path in files
+        if path.relative_to(package).parts[0] not in ("docs", "data")
+        and gone.search(path.read_text(errors="replace"))
+    ]
+    assert left == []

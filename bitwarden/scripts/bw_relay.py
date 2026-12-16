@@ -3,10 +3,11 @@
 
 It makes no decisions: each tool call is one request to the broker's socket
 (``BW_BROKER_SOCKET``), and the broker decides what comes back. It holds a secret
-only when the broker answers an approved run: it runs the command as chief and
-returns the scrubbed output (``bw_run``). A fill, a run, a new login, a password
-change and their status also name the calling chief session (the ``chief/thread``
-request meta). stdout belongs to the MCP protocol.
+only when the broker answers an approved run: it runs the command as chief, walled
+off from the broker, and returns the scrubbed output (``bw_run``). A fill, a run,
+a new login and a password change also name the calling chief session (the
+``chief/thread`` request meta).
+stdout belongs to the MCP protocol.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import asyncio
 import json
 import os
 import socket
+from pathlib import Path
 from typing import Any
 
 import bw_run
@@ -45,10 +47,8 @@ VAULT_FILL_LOGIN_TOOL = types.Tool(
         "fills username and password and submits, or signs in with the item's "
         "passkey, all in one step. Returns "
         "logged_in, needs_code (type the 2FA code into the page), push_prompt "
-        "(tell the owner to approve), or an error. Unless the owner has chosen "
-        "'always' for the item it returns pending first, with a link: send the "
-        "owner that link, and once they approve call vault_status with the id. "
-        "Never returns the password."
+        "(tell the owner to approve on their phone), or an error. It raises no "
+        "approval card. Never returns the password."
     ),
     inputSchema={
         "type": "object",
@@ -61,10 +61,9 @@ VAULT_FILL_LOGIN_TOOL = types.Tool(
         "required": ["item"],
     },
 )
-_APPROVAL = (
-    "Unless the owner has chosen 'always' for this it returns pending first, with "
-    "a link: send the owner that link, and once they approve call vault_status "
-    "with the id. Never returns a password. "
+_CARDED = (
+    "The owner approves every call on a card; 'always' counts as once. Never "
+    "returns a password."
 )
 _HALF_DONE = (
     "An error starting with 'vault updated, site not changed' must be passed on "
@@ -75,8 +74,8 @@ VAULT_CREATE_LOGIN_TOOL = types.Tool(
     description=(
         "Sign up on the page open in this session's browser tab. The broker makes "
         "a new password, saves a login for this site to the shared collection, "
-        "then fills the sign-up form and submits. Returns created, or an error. "
-        + _APPROVAL
+        "then fills the sign-up form and submits. It refuses if the tab is not on "
+        "'site'. Returns created, or an error. " + _CARDED
     ),
     inputSchema={
         "type": "object",
@@ -89,8 +88,15 @@ VAULT_CREATE_LOGIN_TOOL = types.Tool(
                 "type": "string",
                 "description": "the username or email address to sign up with",
             },
+            "site": {
+                "type": "string",
+                "description": (
+                    "the sign-up page's origin, as https://example.com: scheme, "
+                    "host and any non-default port, no path"
+                ),
+            },
         },
-        "required": ["item", "username"],
+        "required": ["item", "username", "site"],
     },
 )
 VAULT_ROTATE_TOOL = types.Tool(
@@ -100,8 +106,8 @@ VAULT_ROTATE_TOOL = types.Tool(
         "session's browser tab. The broker makes a new password, saves it to the "
         "vault first (the old one stays in the item's password history), then "
         "fills the form and submits. Returns rotated, or an error. After a change "
-        "that did not finish, the owner must approve the next one, even under "
-        "'always'. " + _APPROVAL + _HALF_DONE
+        "that did not finish, do not call it again until the owner has checked "
+        "which password the site takes. " + _HALF_DONE + " " + _CARDED
     ),
     inputSchema={
         "type": "object",
@@ -114,22 +120,6 @@ VAULT_ROTATE_TOOL = types.Tool(
         "required": ["item"],
     },
 )
-VAULT_STATUS_TOOL = types.Tool(
-    name="vault_status",
-    description=(
-        "Follow up a pending vault_fill_login, vault_run_with_secret, "
-        "vault_create_login or vault_rotate. Once the owner has approved, this does "
-        "it in this session's current tab, or runs the approved command, and "
-        "returns what that tool would. An approval can be used once. " + _HALF_DONE
-    ),
-    inputSchema={
-        "type": "object",
-        "properties": {
-            "id": {"type": "string", "description": "the id from the pending reply"}
-        },
-        "required": ["id"],
-    },
-)
 VAULT_RUN_WITH_SECRET_TOOL = types.Tool(
     name="vault_run_with_secret",
     description=(
@@ -137,11 +127,11 @@ VAULT_RUN_WITH_SECRET_TOOL = types.Tool(
         "variable: its password, or a hidden custom field named by 'field'. The "
         "command refers to it as $VAR. Returns the exit code, stdout and stderr "
         "with the literal value replaced by [redacted]; encoded or split output "
-        "gets through, so do not print or transform it. Unless the owner has "
-        "chosen 'always' for running commands with the item it returns pending "
-        "first, with a link: send the owner that link, and once they approve call "
-        "vault_status with the id. The command is killed after 120 s, and output "
-        "is capped at 32 KiB per stream."
+        "gets through, so do not print or transform it. The command runs in your "
+        "shell sandbox, with a network. The owner approves it on "
+        "a card; their 'always' covers only this item with this exact command, "
+        "var and field. The command is killed after 120 s, and output is capped "
+        "at 32 KiB per stream."
     ),
     inputSchema={
         "type": "object",
@@ -163,14 +153,10 @@ VAULT_RUN_WITH_SECRET_TOOL = types.Tool(
 # tool -> the arguments it passes on, beside the calling session
 SESSION_TOOLS: dict[str, tuple[str, ...]] = {
     VAULT_FILL_LOGIN_TOOL.name: ("item",),
-    VAULT_CREATE_LOGIN_TOOL.name: ("item", "username"),
+    VAULT_CREATE_LOGIN_TOOL.name: ("item", "username", "site"),
     VAULT_ROTATE_TOOL.name: ("item",),
-    VAULT_STATUS_TOOL.name: ("id",),
     VAULT_RUN_WITH_SECRET_TOOL.name: ("item", "var", "command"),
 }
-PENDING = (
-    "pending: ask the owner to approve at {link}, then call vault_status with id {id}"
-)
 NO_SESSION = (
     "error: {name} needs the calling chief session (set "
     "session_context: true on the bitwarden server)"
@@ -179,6 +165,11 @@ NO_BROKER = "error: the bitwarden broker is not running (no socket at {path})"
 NO_ANSWER = "error: the bitwarden broker did not answer"
 NO_SOCKET = "error: BW_BROKER_SOCKET is not set"
 NOT_STARTED = "error: the command could not start"
+NOT_BOXED = (
+    "error: the command was not run: chief's shell sandbox could not be built "
+    "around it, so the broker could not be kept out of its reach. If chief's "
+    "paths changed since bitwarden was installed, run its install.sh again"
+)
 UNKNOWN_TOOL = "error: unknown tool {name}"
 
 
@@ -230,7 +221,6 @@ def build_server(socket_path: str | None) -> Server[Any, Any]:
         VAULT_FILL_LOGIN_TOOL,
         VAULT_CREATE_LOGIN_TOOL,
         VAULT_ROTATE_TOOL,
-        VAULT_STATUS_TOOL,
         VAULT_RUN_WITH_SECRET_TOOL,
     ]
 
@@ -262,15 +252,20 @@ def build_server(socket_path: str | None) -> Server[Any, Any]:
             if name == VAULT_RUN_WITH_SECRET_TOOL.name and given.get("field"):
                 request["field"] = str(given["field"])
             request["session"] = thread
+        prefix: tuple[str, ...] = ()
+        if name == VAULT_RUN_WITH_SECRET_TOOL.name:
+            root = os.environ.get("BW_CHIEF_ROOT")
+            try:  # first: with no walls, the broker is not asked for the secret
+                prefix = bw_run.box(Path(socket_path), Path(root) if root else None)
+            except Exception:  # whatever it is, the command does not run
+                return _result(NOT_BOXED, is_error=True)
         reply = await relay(socket_path, request)
         if reply.get("ok") is not True:
             return _result(str(reply.get("error", NO_ANSWER)), is_error=True)
-        if reply.get("status") == "pending":
-            return _result(PENDING.format(link=reply["link"], id=reply["id"]))
         if reply.get("status") == "run":
             try:
                 outcome = await bw_run.run(
-                    reply["command"], reply["var"], reply["value"]
+                    reply["command"], reply["var"], reply["value"], prefix
                 )
             except (OSError, ValueError):  # its text could hold the value
                 return _result(NOT_STARTED, is_error=True)

@@ -14,7 +14,6 @@ import os
 import select
 import shlex
 import shutil
-import socket
 import subprocess
 import tempfile
 import time
@@ -34,7 +33,6 @@ VAULTWARDEN = "vaultwarden/server:1.37.5"
 IMAGE = "chief-bitwarden-install-e2e"
 EMAIL = "install-e2e@example.com"
 PASSWORD = "install-master-password-SECRET"
-PIN = "install-pin-4821"
 ITEM = "Install E2E"
 BASE = "/opt/chief-bitwarden"
 SOCKET = f"{BASE}/sock/broker.sock"
@@ -137,12 +135,6 @@ def _wait_alive(url: str, cert: Path) -> None:
             if time.monotonic() > deadline:
                 raise
             time.sleep(0.5)
-
-
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
 
 
 @pytest.fixture(scope="module")
@@ -303,7 +295,7 @@ def box(vault: Vault) -> Iterator[Box]:
         _docker("rm", "-f", "-v", container)
 
 
-def _install(vault: Vault, port: int) -> list[str]:
+def _install(vault: Vault) -> list[str]:
     return [
         "bash",
         INSTALL,
@@ -313,10 +305,6 @@ def _install(vault: Vault, port: int) -> list[str]:
         vault.url,
         "--ca-cert",
         "/root/ca.pem",
-        "--approval-url",
-        f"http://127.0.0.1:{port}",
-        "--approval-port",
-        str(port),
     ]
 
 
@@ -325,8 +313,6 @@ def _answers(vault: Vault) -> list[tuple[str, str]]:
         ("client_id: ", vault.client_id),
         ("client_secret: ", vault.client_secret),
         ("master password: ", PASSWORD),
-        ("New PIN: ", PIN),
-        ("Same PIN again: ", PIN),
     ]
 
 
@@ -339,7 +325,7 @@ def _untouched(box: Box) -> None:
 def test_refuses_admin_chief(box: Box, vault: Vault) -> None:
     box.sh("usermod -aG sudo chief")
     try:
-        done = box.run(*_install(vault, _free_port()))
+        done = box.run(*_install(vault))
         assert done.returncode != 0
         assert "refusing" in done.stdout + done.stderr
         _untouched(box)
@@ -349,16 +335,16 @@ def test_refuses_admin_chief(box: Box, vault: Vault) -> None:
 
 def test_refuses_without_terminal(box: Box, vault: Vault) -> None:
     typed = f"{vault.client_id}\n{vault.client_secret}\n{PASSWORD}\n"
-    done = box.run(*_install(vault, _free_port()), stdin=typed)
+    done = box.run(*_install(vault), stdin=typed)
     assert done.returncode != 0
     assert "terminal" in done.stdout + done.stderr
     _untouched(box)
 
 
 def test_install_then_vault_list_as_chief(box: Box, vault: Vault) -> None:
-    code, output = box.converse(_install(vault, _free_port()), _answers(vault))
+    code, output = box.converse(_install(vault), _answers(vault))
     assert code == 0, output
-    assert not any(s in output for s in (PASSWORD, vault.client_secret, PIN))
+    assert not any(s in output for s in (PASSWORD, vault.client_secret))
 
     assert box.sh("systemctl is-active chief-bitwarden") == "active"
     pid = box.sh("systemctl show -p MainPID --value chief-bitwarden")
@@ -434,7 +420,7 @@ def test_a_main_vault_needs_a_typed_yes(box: Box, vault: Vault) -> None:
     for number in range(9):  # ten personal logins with the first
         vault.add_personal_login(f"Personal {number}")
     dialogue = [*_answers(vault), ("Type yes to continue anyway: ", "no")]
-    code, output = box.converse(_install(vault, _free_port()), dialogue)
+    code, output = box.converse(_install(vault), dialogue)
     assert code != 0, output
     assert "main vault" in output and "partial install" in output
     assert box.run("test", "-S", SOCKET).returncode != 0

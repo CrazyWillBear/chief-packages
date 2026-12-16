@@ -17,15 +17,6 @@ cd /
 layout="$(python3 -B "$here/scripts/bw_install.py" layout)"
 eval "$layout"
 
-TAILSCALE=0
-if [ -f "$INSTALL_ENV" ]; then
-  # shellcheck source=/dev/null
-  . "$INSTALL_ENV" || true
-fi
-if [ "$TAILSCALE" = 1 ]; then
-  tailscale serve --set-path /bitwarden off || true
-fi
-
 if [ "$(uname)" = Darwin ]; then
   launchctl bootout "system/$LAUNCHD_LABEL" || true
   rm -f "$SERVICE_FILE" || true
