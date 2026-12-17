@@ -1,7 +1,7 @@
 # Uninstalling duckduckgo-search
 
-1. Remove `ddgs` from `[project.dependencies]` in `pyproject.toml` (guarded
-   self-edit) and run `uv sync`.
+1. Remove the package's Python environment:
+   `uv run --project "$CHIEF_CODE" python -m chief.pkg.env remove duckduckgo-search`.
 2. Delete the installed skill dir `skills/duckduckgo-search/`.
 3. Deregister: `uv run python -m chief.registry_apply duckduckgo-search --remove`.
 4. Delete this `UNINSTALL.md` (`data/packages/duckduckgo-search/UNINSTALL.md`) —

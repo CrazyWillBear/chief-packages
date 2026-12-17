@@ -5,8 +5,9 @@ description: Search the web (text, news) with the ddgs CLI via the shell tool �
 
 # duckduckgo-search — web search via ddgs
 
-`ddgs` is a Python CLI (a project dependency, installed by this package) that
-you run through the **shell tool** as `uv run ddgs`. It is your web search
+`ddgs` is a Python CLI in this package's own environment that you run
+through the **shell tool**, from the instance dir, as
+`uv run --project packages/duckduckgo-search ddgs`. It is your web search
 path: no API key, no browser.
 
 ## When to use
@@ -18,8 +19,8 @@ path: no API key, no browser.
 ## Commands
 
 ```
-uv run ddgs text -q "python 3.14 release notes" -m 5 -o json
-uv run ddgs news -q "openrouter pricing" -m 5 -t w -o json
+uv run --project packages/duckduckgo-search ddgs text -q "python 3.14 release notes" -m 5 -o json
+uv run --project packages/duckduckgo-search ddgs news -q "openrouter pricing" -m 5 -t w -o json
 ```
 
 Flags: `-q` query (required), `-m` max results, `-t` recency (`d`/`w`/`m`/`y`),
@@ -45,5 +46,5 @@ Read what you need out of the HTML; for PDFs, the ocr-and-documents skill
 - Rate limits: DuckDuckGo throttles bursts. Space searches out; if results
   come back empty, wait a few seconds and rephrase rather than hammering.
 - Cite the source URL when you relay a factual claim to the owner.
-- If `uv run ddgs` fails with module-not-found, the dependency self-edit
-  didn't land — say so (see the package INSTALL.md); don't pip-install ad hoc.
+- If `ddgs` is not found, the package's environment was never built — say
+  so (its `install.sh` builds it); don't pip-install ad hoc.

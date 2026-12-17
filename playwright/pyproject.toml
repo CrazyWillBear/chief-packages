@@ -1,0 +1,14 @@
+# The package's own environment (chief core: chief.pkg.env). install.sh builds
+# it under the instance's packages/playwright/; core's environment never changes.
+[project]
+name = "chief-pkg-playwright"
+version = "0.0.0"
+requires-python = ">=3.12"
+dependencies = [
+    # browser_host.py and its modules; chrome talks CDP over websockets.
+    "httpx>=0.28",
+    "mcp>=1",
+    "starlette>=0.47",
+    "uvicorn>=0.30",
+    "websockets>=13",
+]

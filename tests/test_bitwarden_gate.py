@@ -21,7 +21,7 @@ SITE = "https://signup.example"
 
 
 def _wired(root: Path) -> dict[str, Any]:
-    host = playwright_tools.Host(Path("/n/bin"), root / ".venv/bin/python", "b")
+    host = playwright_tools.Host(Path("/n/bin"), "b")
     config = playwright_tools.wire({}, root, host)
     lay = bw_install.layout("linux")
     out: dict[str, Any] = bw_install.wire(config, root, root / ".venv/bin/python", lay)

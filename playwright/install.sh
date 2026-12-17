@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Deterministic install for playwright: npm-install the PINNED @playwright/mcp
-# into data/playwright/server, create the profile/output/workspace dirs, land
-# the skill + its scripts (the browser host: shared Chrome, one Playwright
-# child per chief session, phone login viewer), optionally mount the login
-# viewer on the tailnet, wire config.yaml (the server, gate lists, screening)
-# through playwright_tools.py, and register the package.
+# Deterministic install for playwright: build the package's Python env,
+# npm-install the PINNED @playwright/mcp into data/playwright/server, create
+# the profile/output/workspace dirs, land the skill + its scripts (the browser
+# host: shared Chrome, one Playwright child per chief session, phone login
+# viewer), optionally mount the login viewer on the tailnet, wire config.yaml
+# (the server, gate lists, screening) through playwright_tools.py, and
+# register the package.
 #
 # Parameters (env):
 #   TAILSCALE_SERVE=1  run `tailscale serve --bg --set-path /browser` so login
@@ -36,11 +37,9 @@ assert 'session_context' in {f.name for f in dataclasses.fields(ServerConfig)}" 
     "chief (chief update) first; without it every session shares one tab" >&2
   exit 1
 }
-uv run python -c "import websockets" 2>/dev/null || {
-  echo "install: websockets not importable — add it to pyproject.toml and" \
-    "uv sync first (INSTALL.md step 2)" >&2
-  exit 1
-}
+# The host's Python deps live in the package's own environment (under the
+# instance dir's packages/), never core's.
+uv run python -m chief.pkg.env sync playwright "$here"
 
 pin="$(python3 "$tools" pin)"
 port="$(python3 "$tools" viewer-port)"
