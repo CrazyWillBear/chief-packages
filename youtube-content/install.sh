@@ -17,6 +17,21 @@ cp "$here/scripts/fetch_transcript.py" "$dst/scripts/"
 # dir's packages/), never core's.
 uv run python -m chief.pkg.env sync youtube-content "$here"
 
+# It needs the network, which chief's shell only has on approval: name its
+# command so the gate cards it up front instead of running it offline.
+uv run python - "uv run --project packages/youtube-content" <<'NET'
+import json, subprocess, sys
+
+import yaml
+
+cfg = yaml.safe_load(open("config.yaml")) or {}
+cmds = list((cfg.get("shell") or {}).get("network_commands") or [])
+if sys.argv[1] not in cmds:
+    cmds.append(sys.argv[1])
+    setting = "shell.network_commands=" + json.dumps(cmds)
+    subprocess.run([sys.executable, "-m", "chief.config_apply", setting], check=True)
+NET
+
 # Record the install in the registry so discovery and the hooks loader see
 # it — the one bookkeeping step that must never be left to hand-editing.
 uv run python -m chief.registry_apply youtube-content --source cloned
