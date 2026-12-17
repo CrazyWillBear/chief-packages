@@ -211,3 +211,17 @@ def test_package_env_deps_are_capped_below_the_next_major(pkg: Path) -> None:
     pyproject = tomllib.loads((pkg / "pyproject.toml").read_text())
     for dep in pyproject["project"]["dependencies"]:
         assert "<" in dep, f"{pkg.name}: {dep!r} needs an upper bound"
+
+
+NETWORK_PACKAGES = ["duckduckgo-search", "youtube-content"]
+
+
+@pytest.mark.parametrize("name", NETWORK_PACKAGES)
+def test_network_package_names_its_command_for_the_gate(name: str) -> None:
+    # chief's shell has no network; an unnamed command runs offline and fails
+    # instead of reaching an approval card.
+    prefix = f"uv run --project packages/{name}"
+    install = (repo_root() / name / "install.sh").read_text()
+    assert f'uv run python - "{prefix}"' in install
+    assert "shell.network_commands=" in install
+    assert prefix in (repo_root() / name / "UNINSTALL.md").read_text()
