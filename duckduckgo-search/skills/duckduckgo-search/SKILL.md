@@ -19,13 +19,13 @@ path: no API key, no browser.
 ## Commands
 
 ```
-uv run --project packages/duckduckgo-search ddgs text -q "python 3.14 release notes" -m 5 -o json
-uv run --project packages/duckduckgo-search ddgs news -q "openrouter pricing" -m 5 -t w -o json
+uv run --project packages/duckduckgo-search ddgs text -q "python 3.14 release notes" -m 5
+uv run --project packages/duckduckgo-search ddgs news -q "openrouter pricing" -m 5 -t w
 ```
 
 Flags: `-q` query (required), `-m` max results, `-t` recency (`d`/`w`/`m`/`y`),
-`-r` region (e.g. `us-en`), `-s` safe-search, `-o json` for parseable output.
-Prefer `-o json` and small `-m`.
+`-r` region (e.g. `us-en`), `-s` safe-search. Results print to stdout as numbered title/href/body blocks.
+Keep `-m` small. Never pass `-o`: it saves results to a file instead of printing them.
 
 ## Search, then fetch
 
