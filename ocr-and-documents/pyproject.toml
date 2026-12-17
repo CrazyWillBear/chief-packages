@@ -4,4 +4,4 @@
 name = "chief-pkg-ocr-and-documents"
 version = "0.0.0"
 requires-python = ">=3.12"
-dependencies = ["pymupdf", "pymupdf4llm", "python-docx"]
+dependencies = ["pymupdf>=1.24,<3", "pymupdf4llm>=0.0.17,<3", "python-docx>=1,<2"]

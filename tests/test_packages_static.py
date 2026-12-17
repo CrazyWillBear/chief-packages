@@ -202,3 +202,12 @@ def test_package_with_python_deps_builds_its_own_env(pkg: Path) -> None:
             assert re.match(rf"uv run --project packages/{name}(?![\w-])", run), (
                 f"{skill}: {run}"
             )
+
+
+@pytest.mark.parametrize("pkg", DEP_PACKAGES, ids=[p.name for p in DEP_PACKAGES])
+def test_package_env_deps_are_capped_below_the_next_major(pkg: Path) -> None:
+    # An uncapped dep resolves to whatever is newest when the env is built: mcp 2
+    # dropped Server.list_tools and broke playwright's host on the first install.
+    pyproject = tomllib.loads((pkg / "pyproject.toml").read_text())
+    for dep in pyproject["project"]["dependencies"]:
+        assert "<" in dep, f"{pkg.name}: {dep!r} needs an upper bound"
