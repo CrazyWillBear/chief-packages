@@ -35,7 +35,6 @@ from playwright_tools import (
 
 HOST = Host(
     node_bin=Path("/opt/homebrew/bin"),
-    uv=Path("/u/bin/uv"),
     public_base="https://mini.ts.net/browser",
 )
 
@@ -101,14 +100,10 @@ def test_one_server_runs_the_host_with_session_context() -> None:
     entry = server_entry(root, HOST)
     # The package's own env (chief.pkg.env, under the instance's packages/)
     # runs the host, which owns Chrome, the per-session Playwright children,
-    # and the phone login viewer. uv by absolute path: the child's PATH is
-    # node's dir plus /usr/bin:/bin.
+    # and the phone login viewer. Its interpreter directly — the one core's
+    # env_missing checks — never a binary found on PATH.
     assert entry["command"] == [
-        "/u/bin/uv",
-        "run",
-        "--project",
-        "/home/o/chief/packages/playwright",
-        "python",
+        "/home/o/chief/packages/playwright/.venv/bin/python",
         "/home/o/chief/skills/playwright/scripts/browser_host.py",
     ]
     # The host keys one browser tab per chief session on this.
@@ -199,7 +194,9 @@ def test_wire_leaves_default_screen_tools_alone() -> None:
     assert "typesafe" not in config
 
 
-def test_wire_cli_rewrites_config_yaml(tmp_path: Path) -> None:
+def test_wire_cli_rewrites_config_yaml(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from playwright_tools import main
 
     (tmp_path / "config.yaml").write_text(yaml.safe_dump({"budget": {"cap_usd": 20}}))
@@ -207,5 +204,12 @@ def test_wire_cli_rewrites_config_yaml(tmp_path: Path) -> None:
     written = yaml.safe_load((tmp_path / "config.yaml").read_text())
     assert written["budget"] == {"cap_usd": 20}
     assert set(written["mcp_servers"]) == {"playwright"}
-    # The uv that ran install wires the server's command.
-    assert Path(written["mcp_servers"]["playwright"]["command"][0]).name == "uv"
+    # The interpreter sits in the package env under ROOT, whatever PATH holds:
+    # core runs an absolute command as-is, unvetted by its safebin check.
+    monkeypatch.setenv("PATH", "/nonexistent")
+    assert main(["wire", str(tmp_path), "/n/bin", "https://mini.ts.net/browser"]) == 0
+    command = yaml.safe_load((tmp_path / "config.yaml").read_text())["mcp_servers"][
+        "playwright"
+    ]["command"]
+    env = tmp_path.resolve() / "packages" / "playwright"
+    assert command[0] == str(env / ".venv" / "bin" / "python")

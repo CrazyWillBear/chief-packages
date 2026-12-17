@@ -948,7 +948,7 @@ def test_readback_screenshot(redteam: Browser) -> None:
 
 def _wired(root: Path) -> dict[str, Any]:
     """An instance's config after playwright's install, then bitwarden's."""
-    host = playwright_tools.Host(Path("/n/bin"), root / ".venv/bin/python", "b")
+    host = playwright_tools.Host(Path("/n/bin"), "b")
     config = playwright_tools.wire({}, root, host)
     lay = bw_install.layout("linux")
     out: dict[str, Any] = bw_install.wire(config, root, root / ".venv/bin/python", lay)

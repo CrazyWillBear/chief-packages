@@ -65,7 +65,7 @@ it would put the login viewer on the public internet).
    - refuses if Tailscale Funnel is on, else runs
      `tailscale serve --bg --set-path /browser http://127.0.0.1:8131`;
    - wires `config.yaml` via `playwright_tools.py wire`: the `playwright`
-     server (`uv run --project packages/playwright python …browser_host.py`,
+     server (`packages/playwright/.venv/bin/python …browser_host.py`,
      absolute paths; `session_context: true`; env: the pinned binary, profile, output
      and workspace dirs — children's file access is confined to the
      workspace — ports, public link base, node's `PATH`), removing the older

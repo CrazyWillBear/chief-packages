@@ -41,7 +41,6 @@ by the tests.
 from __future__ import annotations
 
 import copy
-import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -64,12 +63,10 @@ VIEWER_PORT = 8131
 @dataclass(frozen=True)
 class Host:
     """Machine facts install resolves once: node's dir (the server is a node
-    script), uv (runs browser_host.py in the package's own environment), and
-    the public base URL login links are minted under (the tailnet ``/browser``
-    mount)."""
+    script) and the public base URL login links are minted under (the tailnet
+    ``/browser`` mount)."""
 
     node_bin: Path
-    uv: Path
     public_base: str
 
 
@@ -163,10 +160,11 @@ def data_dir(root: Path) -> Path:
 def server_entry(root: Path, host: Host) -> dict[str, Any]:
     """The ``mcp_servers.playwright`` entry, with absolute paths under ``root``.
 
-    The package's own environment (``chief.pkg.env``, at ``root/packages/
-    playwright``) runs the installed ``browser_host.py``, through uv by
-    absolute path since the server's ``PATH`` is only node's dir and the
-    system's. It keeps one
+    The interpreter of the package's own environment (``chief.pkg.env``, at
+    ``root/packages/playwright``; the one core's ``env_missing`` checks) runs
+    the installed ``browser_host.py``. Core runs an absolute command as-is,
+    past its safebin check, so it must never be a binary found on ``PATH``
+    (or ``uv run``, which reads config up the instance dir). It keeps one
     Chrome on the persistent chief-only profile (one set of logins, shared by
     every session), gives each chief session its own Playwright child and tab
     (``session_context`` tells it which session is calling), and serves the
@@ -177,11 +175,7 @@ def server_entry(root: Path, host: Host) -> dict[str, Any]:
     base = data_dir(root)
     return {
         "command": [
-            str(host.uv),
-            "run",
-            "--project",
-            str(root / "packages" / MCP_SERVER_NAME),
-            "python",
+            str(root / "packages" / MCP_SERVER_NAME / ".venv" / "bin" / "python"),
             str(root / "skills" / "playwright" / "scripts" / "browser_host.py"),
         ],
         "session_context": True,
@@ -249,7 +243,7 @@ _USAGE = (
     "  pin                 the pinned @playwright/mcp version\n"
     "  wire ROOT NODE_BIN BASE  merge servers + gate + screening into\n"
     "                      ROOT/config.yaml (BASE: public login-link base URL;\n"
-    "                      uv is the one on PATH)"
+    "                      python is the package env's under ROOT)"
 )
 
 
@@ -259,11 +253,7 @@ def main(argv: list[str]) -> int:
 
         path = Path(argv[1]) / "config.yaml"
         raw = yaml.safe_load(path.read_text()) if path.exists() else None
-        uv = shutil.which("uv")
-        if uv is None:
-            print("wire: uv not found on PATH", file=sys.stderr)
-            return 1
-        host = Host(Path(argv[2]), Path(uv), argv[3])
+        host = Host(Path(argv[2]), argv[3])
         wired = wire(raw or {}, Path(argv[1]).resolve(), host)
         path.write_text(yaml.safe_dump(wired, sort_keys=False))
         return 0

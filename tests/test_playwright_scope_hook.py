@@ -73,7 +73,7 @@ def sock() -> Iterator[Path]:
 
 
 def _config(sock: Path, port: int) -> dict[str, Any]:
-    host = playwright_tools.Host(Path("/n/bin"), Path("/r/.venv/bin/python"), "b")
+    host = playwright_tools.Host(Path("/n/bin"), "b")
     config: dict[str, Any] = playwright_tools.wire({}, Path("/r"), host)
     env = config["mcp_servers"]["playwright"]["env"]
     env["TAB_SOCKET"] = str(sock)
