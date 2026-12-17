@@ -225,3 +225,10 @@ def test_network_package_names_its_command_for_the_gate(name: str) -> None:
     assert f'uv run python - "{prefix}"' in install
     assert "shell.network_commands=" in install
     assert prefix in (repo_root() / name / "UNINSTALL.md").read_text()
+
+
+def test_ddgs_skill_never_redirects_results_to_a_file() -> None:
+    # `ddgs ... -o json` writes a file and prints nothing, so chief saw no results.
+    skill = repo_root() / "duckduckgo-search/skills/duckduckgo-search/SKILL.md"
+    for run in re.findall(r"ddgs (?:text|news)[^\n]*", skill.read_text()):
+        assert " -o " not in f"{run} ", run
