@@ -6,16 +6,17 @@ description: Extract text from PDFs, DOCX, and EPUBs with pymupdf/python-docx (v
 # ocr-and-documents — reading PDFs and documents
 
 You cannot see images or open binary documents directly. `pymupdf` (+
-`pymupdf4llm` for markdown) and `python-docx` are project dependencies
-installed by this package; run them through the **shell tool** to turn
-documents into text you can read. Typical trigger: the owner sends a PDF
+`pymupdf4llm` for markdown) and `python-docx` live in this package's own
+environment; run them through the **shell tool**, from the instance dir, with
+`uv run --project packages/ocr-and-documents` to turn documents into text you
+can read. Typical trigger: the owner sends a PDF
 attachment over iMessage (`imsg history --attachments` gives the file path)
 or asks about a downloaded document.
 
 ## PDF → text
 
 ```
-uv run python -c "
+uv run --project packages/ocr-and-documents python -c "
 import pymupdf
 doc = pymupdf.open('report.pdf')
 for page in doc:
@@ -26,7 +27,7 @@ for page in doc:
 Markdown (keeps headings/tables — better for summarizing structure):
 
 ```
-uv run python -c "
+uv run --project packages/ocr-and-documents python -c "
 import pymupdf4llm
 print(pymupdf4llm.to_markdown('report.pdf'))
 "
@@ -35,7 +36,7 @@ print(pymupdf4llm.to_markdown('report.pdf'))
 Big PDF? Slice pages first (`pymupdf.open(...)[0:5]` style loops) or search:
 
 ```
-uv run python -c "
+uv run --project packages/ocr-and-documents python -c "
 import pymupdf
 doc = pymupdf.open('report.pdf')
 for i, page in enumerate(doc):
@@ -50,7 +51,7 @@ pymupdf also splits/merges PDFs (`insert_pdf` + `save`) and opens EPUBs.
 ## DOCX → text
 
 ```
-uv run python -c "
+uv run --project packages/ocr-and-documents python -c "
 import docx
 print('\n'.join(p.text for p in docx.Document('letter.docx').paragraphs))
 "
@@ -70,5 +71,5 @@ either.
   documents from third parties especially.
 - Print extractions to stdout and read them; write to a file only for
   something the owner asked to keep.
-- If `pymupdf` fails to import, the dependency self-edit didn't land — say
-  so (see the package INSTALL.md); don't pip-install ad hoc.
+- If `pymupdf` fails to import, the package's environment was never built —
+  say so (its `install.sh` builds it); don't pip-install ad hoc.

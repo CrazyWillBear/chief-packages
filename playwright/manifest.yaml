@@ -10,8 +10,13 @@ mcp_servers:
     # persistent profile, runs one PINNED playwright-mcp child (npm-installed
     # under data/playwright/server) per chief session, and serves the phone
     # login viewer on 127.0.0.1:8131 (tailnet: /browser via tailscale serve).
+    # Runs in the package's own environment (install.sh builds it).
     command:
-      - .venv/bin/python
+      - uv
+      - run
+      - --project
+      - packages/playwright
+      - python
       - skills/playwright/scripts/browser_host.py
 skills:
   - skills/playwright
@@ -26,5 +31,10 @@ hooks:
   module: hooks.py
   register: register
 secrets: []
+# Import names, checked in the package's own environment (pyproject.toml).
 python_deps:
+  - httpx
+  - mcp
+  - starlette
+  - uvicorn
   - websockets

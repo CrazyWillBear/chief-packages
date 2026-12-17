@@ -35,7 +35,7 @@ from playwright_tools import (
 
 HOST = Host(
     node_bin=Path("/opt/homebrew/bin"),
-    python=Path("/r/.venv/bin/python"),
+    uv=Path("/u/bin/uv"),
     public_base="https://mini.ts.net/browser",
 )
 
@@ -99,10 +99,16 @@ def test_real_gate_posture(core_available: bool) -> None:
 def test_one_server_runs_the_host_with_session_context() -> None:
     root = Path("/home/o/chief")
     entry = server_entry(root, HOST)
-    # chief's venv python runs the host, which owns Chrome, the per-session
-    # Playwright children, and the phone login viewer.
+    # The package's own env (chief.pkg.env, under the instance's packages/)
+    # runs the host, which owns Chrome, the per-session Playwright children,
+    # and the phone login viewer. uv by absolute path: the child's PATH is
+    # node's dir plus /usr/bin:/bin.
     assert entry["command"] == [
-        "/r/.venv/bin/python",
+        "/u/bin/uv",
+        "run",
+        "--project",
+        "/home/o/chief/packages/playwright",
+        "python",
         "/home/o/chief/skills/playwright/scripts/browser_host.py",
     ]
     # The host keys one browser tab per chief session on this.
@@ -201,3 +207,5 @@ def test_wire_cli_rewrites_config_yaml(tmp_path: Path) -> None:
     written = yaml.safe_load((tmp_path / "config.yaml").read_text())
     assert written["budget"] == {"cap_usd": 20}
     assert set(written["mcp_servers"]) == {"playwright"}
+    # The uv that ran install wires the server's command.
+    assert Path(written["mcp_servers"]["playwright"]["command"][0]).name == "uv"

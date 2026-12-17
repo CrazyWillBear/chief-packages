@@ -1,7 +1,7 @@
 # Installing playwright
 
 Gives chief a real browser. One server, `playwright` (`scripts/browser_host.py`,
-chief's own venv python), keeps one Google Chrome window (headed, so Google
+run in the package's own Python environment, `packages/playwright/`), keeps one Google Chrome window (headed, so Google
 sign-in accepts it; it sits on the Mac's screen) on a **persistent chief-only
 profile** — one set of logins shared by every chief session — and gives each
 **session its own tab**: one pinned [Playwright MCP](https://github.com/microsoft/playwright-mcp)
@@ -52,12 +52,12 @@ it would put the login viewer on the public internet).
 ## Steps
 
 1. Install `screening` first if it isn't already.
-2. **Python dependency (guarded self-edit).** If `uv run python -c "import
-   websockets"` fails, add `websockets` to `[project.dependencies]` in
-   `pyproject.toml` and run `uv sync`.
-3. Run `TAILSCALE_SERVE=1 bash data/packages/playwright/install.sh` from the
+2. Run `TAILSCALE_SERVE=1 bash data/packages/playwright/install.sh` from the
    repo root with the `shell` tool (drop `TAILSCALE_SERVE=1` if the owner
-   declined the tailnet mount — links are then localhost-only). It:
+   declined the tailnet mount — links are then localhost-only). It needs the
+   network. It:
+   - builds the package's Python environment in `packages/playwright/`
+     (`chief.pkg.env sync`);
    - npm-installs the pinned server into `data/playwright/server`;
    - creates `data/playwright/{profile,output,workspace}`;
    - copies the skill and its scripts to `skills/playwright/`;
@@ -65,7 +65,8 @@ it would put the login viewer on the public internet).
    - refuses if Tailscale Funnel is on, else runs
      `tailscale serve --bg --set-path /browser http://127.0.0.1:8131`;
    - wires `config.yaml` via `playwright_tools.py wire`: the `playwright`
-     server (`session_context: true`; env: the pinned binary, profile, output
+     server (`uv run --project packages/playwright python …browser_host.py`,
+     absolute paths; `session_context: true`; env: the pinned binary, profile, output
      and workspace dirs — children's file access is confined to the
      workspace — ports, public link base, node's `PATH`), removing the older
      two-server layout's `browser-login` entry if present; the read tools +
@@ -73,10 +74,10 @@ it would put the login viewer on the public internet).
      each write tool onto `gate.always_scope` as `{hook: playwright}`, and
      `mcp_playwright_*` onto `typesafe.screen_tools` **if** that list is set.
      Lists are unioned, never replaced, and a `mcp_servers.playwright.exclude_tools`
-     already there is kept;
+     already there is kept, as is a tab socket bitwarden moved;
    - records the install (`chief.registry_apply`).
-4. `restart`.
-5. Verify: `uv run chief-pkg verify playwright` is clean;
+3. `restart`.
+4. Verify: `uv run chief-pkg verify playwright` is clean;
    `browser_navigate` to `https://example.com` and `browser_snapshot` shows
    "Example Domain"; `mcp_playwright_login_link` with
    `https://example.com` returns a link — text it to the owner and ask them to

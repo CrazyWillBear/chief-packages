@@ -384,7 +384,7 @@ def test_unwire_drops_the_owners_saved_bitwarden_rules() -> None:
 def test_a_playwright_reinstall_keeps_the_readback_tools_excluded() -> None:
     import playwright_tools
 
-    host = playwright_tools.Host(Path("/n/bin"), Path("/repo/.venv/bin/python"), "b")
+    host = playwright_tools.Host(Path("/n/bin"), Path("/u/bin/uv"), "b")
     installed = playwright_tools.wire({}, Path("/repo"), host)
     again = playwright_tools.wire(_wire(installed), Path("/repo"), host)
     assert again["mcp_servers"]["playwright"]["exclude_tools"] == [
@@ -422,7 +422,7 @@ def test_wire_needs_playwright() -> None:
 def test_a_playwright_reinstall_keeps_the_moved_tab_socket() -> None:
     import playwright_tools
 
-    host = playwright_tools.Host(Path("/n/bin"), Path("/repo/.venv/bin/python"), "b")
+    host = playwright_tools.Host(Path("/n/bin"), Path("/u/bin/uv"), "b")
     installed = playwright_tools.wire({}, Path("/repo"), host)
     wired = _wire(installed)
     again = playwright_tools.wire(wired, Path("/repo"), host)

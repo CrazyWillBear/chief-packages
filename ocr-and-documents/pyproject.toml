@@ -1,0 +1,7 @@
+# The package's own environment (chief core: chief.pkg.env). install.sh builds
+# it under the instance's packages/ocr-and-documents/; core's environment never changes.
+[project]
+name = "chief-pkg-ocr-and-documents"
+version = "0.0.0"
+requires-python = ">=3.12"
+dependencies = ["pymupdf", "pymupdf4llm", "python-docx"]

@@ -20,7 +20,9 @@
    `data/playwright/` (server, profile, output, workspace); if so, delete only
    `data/playwright/server`.
 6. Delete the installed skill dir `skills/playwright/`.
-7. Deregister: `uv run python -m chief.registry_apply playwright --remove`.
-8. Delete this `UNINSTALL.md` (`data/packages/playwright/UNINSTALL.md`) — its
+7. Remove the package's Python environment:
+   `uv run --project "$CHIEF_CODE" python -m chief.pkg.env remove playwright`.
+8. Deregister: `uv run python -m chief.registry_apply playwright --remove`.
+9. Delete this `UNINSTALL.md` (`data/packages/playwright/UNINSTALL.md`) — its
    absence signals the uninstall completed.
-9. `restart` to bring the change live.
+10. `restart` to bring the change live.

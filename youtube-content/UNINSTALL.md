@@ -1,7 +1,7 @@
 # Uninstalling youtube-content
 
-1. Remove `youtube-transcript-api` from `[project.dependencies]` in
-   `pyproject.toml` (guarded self-edit) and run `uv sync`.
+1. Remove the package's Python environment:
+   `uv run --project "$CHIEF_CODE" python -m chief.pkg.env remove youtube-content`.
 2. Delete the installed skill dir `skills/youtube-content/`.
 3. Deregister: `uv run python -m chief.registry_apply youtube-content --remove`.
 4. Delete this `UNINSTALL.md` (`data/packages/youtube-content/UNINSTALL.md`) —

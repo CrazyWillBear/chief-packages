@@ -1,0 +1,7 @@
+# The package's own environment (chief core: chief.pkg.env). install.sh builds
+# it under the instance's packages/youtube-content/; core's environment never changes.
+[project]
+name = "chief-pkg-youtube-content"
+version = "0.0.0"
+requires-python = ">=3.12"
+dependencies = ["youtube-transcript-api>=1"]

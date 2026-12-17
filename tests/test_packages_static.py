@@ -9,6 +9,8 @@ whenever it is non-empty (most existing packages declare an empty ``{}``).
 
 from __future__ import annotations
 
+import re
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -131,4 +133,72 @@ def test_installer_reads_from_its_own_dir_and_registers_as_cloned(
         if "chief.registry_apply" in line and not line.lstrip().startswith("#"):
             assert "--source cloned" in line, (
                 f"{installer}: registry_apply without --source cloned: {line.strip()}"
+            )
+
+
+# Core is read-only on a box: a package's deps live in its own environment
+# (core docs/EXTENDING.md, "Python dependencies"), never core's pyproject.
+PACKAGE_DOCS = sorted(
+    [
+        *repo_root().glob("*/install.sh"),
+        *repo_root().glob("*/INSTALL.md"),
+        *repo_root().glob("*/UNINSTALL.md"),
+        *repo_root().glob("*/skills/*/SKILL.md"),
+    ]
+)
+
+
+@pytest.mark.parametrize(
+    "doc", PACKAGE_DOCS, ids=[str(p.relative_to(repo_root())) for p in PACKAGE_DOCS]
+)
+def test_no_package_touches_cores_pyproject(doc: Path) -> None:
+    text = doc.read_text()
+    assert "pyproject" not in text, f"{doc}: never edit core's pyproject.toml"
+    if doc.name != "install.sh":
+        return
+    for line in text.splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        assert not re.search(r"\buv (sync|add|remove|lock)\b", line), (
+            f"{doc}: changes core's environment: {line.strip()}"
+        )
+
+
+DEP_PACKAGES = [
+    m.parent
+    for m in MANIFESTS
+    if (yaml.safe_load(m.read_text()) or {}).get("python_deps")
+]
+# python_deps are import names; these differ from the dist name pyproject lists.
+DIST_NAMES = {"docx": "python-docx"}
+
+
+def _norm(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+@pytest.mark.parametrize("pkg", DEP_PACKAGES, ids=[p.name for p in DEP_PACKAGES])
+def test_package_with_python_deps_builds_its_own_env(pkg: Path) -> None:
+    name = pkg.name
+    deps = yaml.safe_load((pkg / "manifest.yaml").read_text())["python_deps"]
+    pyproject = tomllib.loads((pkg / "pyproject.toml").read_text())
+    assert "build-system" not in pyproject, f"{name}: a virtual project, no build"
+    declared = {
+        _norm(re.match(r"[A-Za-z0-9._-]+", d)[0])  # type: ignore[index]
+        for d in pyproject["project"]["dependencies"]
+    }
+    assert declared == {_norm(DIST_NAMES.get(d, d)) for d in deps}
+
+    install = (pkg / "install.sh").read_text()
+    assert f'uv run python -m chief.pkg.env sync {name} "$here"' in install
+    uninstall = (pkg / "UNINSTALL.md").read_text()
+    assert (
+        f'uv run --project "$CHIEF_CODE" python -m chief.pkg.env remove {name}'
+        in uninstall
+    )
+    # Every script the skill runs imports its deps from the package env.
+    for skill in pkg.glob("skills/*/SKILL.md"):
+        for run in re.findall(r"uv run[^\n]*", skill.read_text()):
+            assert re.match(rf"uv run --project packages/{name}(?![\w-])", run), (
+                f"{skill}: {run}"
             )
