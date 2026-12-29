@@ -5,8 +5,8 @@ description: Drive a real Chrome through the playwright MCP tools (mcp_playwrigh
 
 # playwright — a real browser, logged in as the owner
 
-The `mcp_playwright_browser_*` tools drive one Google Chrome window (on the
-Mac's screen; nobody watches it) on a **persistent, chief-only profile**
+The `mcp_playwright_browser_*` tools drive one real Google Chrome window
+(nobody watches it) on a **persistent, chief-only profile**
 (`data/playwright/profile`). Cookies survive restarts, so a site the owner
 logged into stays logged in — for **every** session — until the site expires
 it.

@@ -271,8 +271,8 @@ def _run_amplifier(
     REAL ``run_post_tool`` seam, and return the model-facing text."""
     import asyncio
 
+    from chief.hooks import HookRegistry, PackageHookRegistrar
     from chief.hooks.posttool import run_post_tool
-    from chief.hooks.registry import HookRegistry, PackageHookRegistrar
     from chief.provider.base import ToolCall
 
     registry = HookRegistry()

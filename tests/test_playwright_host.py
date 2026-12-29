@@ -11,6 +11,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
+import signal
+import socket
+import subprocess
+import sys
 import tempfile
 from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
@@ -19,6 +24,7 @@ from typing import Any
 import browser_host
 import cdp_client
 import chrome_launch
+import httpx
 import login_host
 import pytest
 import tab_lookup
@@ -558,6 +564,7 @@ def test_concurrent_ensure_launches_chrome_once(
 
     monkeypatch.setattr(chrome_launch, "cdp_up", cdp_up)
     monkeypatch.setattr(chrome_launch, "chrome_binary", lambda: "chrome")
+    monkeypatch.setattr(chrome_launch, "virtual_screen", lambda: ["screen"])
 
     async def scenario() -> list[bool]:
         results: list[bool] = await asyncio.gather(
@@ -567,11 +574,63 @@ def test_concurrent_ensure_launches_chrome_once(
 
     results = asyncio.run(scenario())
     assert len(launches) == 1
+    assert launches[0][:2] == ["screen", "chrome"]
     # Exactly one caller relaunched; the rest found it up.
     assert sorted(results) == [False, False, True]
     assert asyncio.run(chrome_launch.ensure_chrome(tmp_path, 9699, launch=launch)) is (
         False
     )
+
+
+def test_only_linux_puts_chrome_on_a_virtual_screen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert chrome_launch.virtual_screen() == []
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(chrome_launch.shutil, "which", lambda name: f"/usr/bin/{name}")
+    assert chrome_launch.virtual_screen()[0] == "/usr/bin/xvfb-run"
+    monkeypatch.setattr(chrome_launch.shutil, "which", lambda name: None)
+    with pytest.raises(RuntimeError, match="xvfb"):
+        chrome_launch.virtual_screen()
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.skipif(sys.platform != "linux", reason="macOS shows a real window")
+def test_real_chrome_is_visible_with_no_desktop(tmp_path: Path) -> None:
+    try:
+        chrome_launch.chrome_binary()
+        chrome_launch.virtual_screen()
+    except RuntimeError as missing:
+        pytest.skip(f"needs Chrome and Xvfb: {missing}")
+    started: list[subprocess.Popen[bytes]] = []
+
+    def launch(args: list[str]) -> None:
+        # What core passes an MCP server: no DISPLAY, WAYLAND_DISPLAY or D-Bus.
+        env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path)}
+        started.append(
+            subprocess.Popen(
+                args,
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        )
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    try:
+        assert asyncio.run(
+            chrome_launch.ensure_chrome(tmp_path / "profile", port, launch=launch)
+        )
+        version = httpx.get(f"http://127.0.0.1:{port}/json/version").json()
+        assert "Headless" not in version["User-Agent"]
+    finally:
+        for process in started:
+            os.killpg(process.pid, signal.SIGTERM)
+            process.wait()
 
 
 def test_keep_alive_survives_any_failure(caplog: pytest.LogCaptureFixture) -> None:

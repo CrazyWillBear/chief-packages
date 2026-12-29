@@ -27,6 +27,14 @@ if [ "$(uname)" = "Darwin" ] && [ ! -d "/Applications/Google Chrome.app" ]; then
   echo "install: Google Chrome not found in /Applications" >&2
   exit 1
 fi
+if [ "$(uname)" = "Linux" ]; then
+  command -v google-chrome >/dev/null || command -v google-chrome-stable >/dev/null \
+    || { echo "install: Google Chrome not found on PATH" >&2; exit 1; }
+  command -v xvfb-run >/dev/null || {
+    echo "install: xvfb-run not found; Chrome needs it for a virtual screen" >&2
+    exit 1
+  }
+fi
 # The host tells sessions apart by the chief/thread _meta that core sends only
 # to a `session_context: true` server. An older core silently drops the key and
 # every session would share one tab (logged in as the owner) — refuse instead.

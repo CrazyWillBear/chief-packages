@@ -2,7 +2,8 @@
 
 Gives chief a real browser. One server, `playwright` (`scripts/browser_host.py`,
 run in the package's own Python environment, `packages/playwright/`), keeps one Google Chrome window (headed, so Google
-sign-in accepts it; it sits on the Mac's screen) on a **persistent chief-only
+sign-in accepts it; on a Mac it sits on chief's desktop, on Linux on a virtual
+screen) on a **persistent chief-only
 profile** — one set of logins shared by every chief session — and gives each
 **session its own tab**: one pinned [Playwright MCP](https://github.com/microsoft/playwright-mcp)
 child (`@playwright/mcp`, pinned in `scripts/playwright_tools.py`) per session,
@@ -44,10 +45,16 @@ and the cookies stay in chief's profile. Depends on `screening`.
 
 ## Prerequisites
 
-`node` + `npm` on PATH, Google Chrome in `/Applications` (macOS), and — for
-phone links — Tailscale with `tailscale serve` already fronting chief's web UI
+`node` + `npm` on PATH, Google Chrome, and — for phone links — Tailscale with `tailscale serve` already fronting chief's web UI
 and **Funnel off** (install refuses to mount `/browser` while Funnel is on:
 it would put the login viewer on the public internet).
+
+- **macOS:** Chrome in `/Applications`, and chief's account logged into its desktop:
+  a window can't open without one.
+- **Linux:** `google-chrome` or `google-chrome-stable` on PATH, plus `xvfb-run` with
+  `xauth` for the virtual screen and Mesa's drivers for WebGL. No desktop is needed.
+  On Debian and Ubuntu: `xvfb xauth libgl1-mesa-dri`. Chief can't install these
+  itself, so ask the owner to.
 
 ## Steps
 
