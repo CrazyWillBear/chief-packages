@@ -1,8 +1,9 @@
 """Launch and keep alive the one Chrome chief and the owner's phone share.
 
 A real (headed) Chrome window on the persistent chief-only profile, CDP on
-localhost only. Not headless: Google sign-in refuses HeadlessChrome, and the
-owner explicitly chose a visible window on the Mac to make Google logins work.
+localhost only. Not headless: Google sign-in refuses HeadlessChrome. On a Mac the
+window is on chief's desktop. On Linux chief is a background service with no
+desktop, so Chrome gets a virtual screen (Xvfb) of its own.
 It runs in its own session so a browser host restart (every chief
 restart) reattaches to it instead of killing the owner's logged-in browser.
 """
@@ -34,6 +35,17 @@ def chrome_binary() -> str:
     if found is None:
         raise RuntimeError("Google Chrome not found")
     return found
+
+
+def virtual_screen() -> list[str]:
+    """What to run Chrome under so it has a screen: nothing on a Mac."""
+    if sys.platform == "darwin":
+        return []
+    found = shutil.which("xvfb-run")
+    if found is None:
+        raise RuntimeError("xvfb-run not found: install the xvfb package")
+    # It picks a free display, and ends the screen when Chrome exits.
+    return [found, "-a", "-s", "-screen 0 1440x900x24"]
 
 
 # Profile prefs that switch off UI Chrome draws outside the page — invisible
@@ -92,6 +104,9 @@ def chrome_args(profile: Path, port: int) -> list[str]:
         "--use-mock-keychain",
         "--no-first-run",
         "--no-default-browser-check",
+        # On a virtual screen Chrome counts Mesa's software drawing as blocked
+        # and drops WebGL, which breaks some pages and looks odd to bot checks.
+        *(["--ignore-gpu-blocklist"] if sys.platform == "linux" else []),
         "about:blank",
     ]
 
@@ -143,7 +158,7 @@ async def ensure_chrome(
         if await cdp_up(port):
             return False
         apply_profile_prefs(profile)
-        launch([chrome_binary(), *chrome_args(profile, port)])
+        launch([*virtual_screen(), chrome_binary(), *chrome_args(profile, port)])
         deadline = asyncio.get_running_loop().time() + wait
         while asyncio.get_running_loop().time() < deadline:
             if await cdp_up(port):
