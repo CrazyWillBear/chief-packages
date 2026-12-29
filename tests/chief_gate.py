@@ -18,6 +18,7 @@ from chief.approvals import Answer, Approval
 from chief.audit import AuditLog
 from chief.config.coerce_scope import always_scope
 from chief.gate import GatedTools, GatePolicy
+from chief.gate_cards import Parked
 from chief.gate_rules import CoreRules
 from chief.hooks.registry import HookRegistry
 from chief.hooks.scope import ScopeHook, scope_reader
@@ -48,7 +49,7 @@ class Box:
     async def settle(self, verdict: Approval = Approval.ALWAYS) -> str:
         """Answer the oldest open card; what its thread is woken with."""
         number, settle = self.held.pop(0)
-        told: str = await settle(number, Answer(verdict))
+        told: str = (await settle(number, Answer(verdict))).text
         return told
 
     def outcomes(self) -> list[str]:
@@ -99,12 +100,15 @@ def gate_from_config(
         raise AssertionError("every card here is parked")
 
     async def park(
-        context: Any, question: Callable[[int], str], settle: Callable[..., Any]
-    ) -> int:
+        context: Any,
+        question: Callable[[int], str],
+        settle: Callable[..., Any],
+        notice: str,
+    ) -> Parked:
         number = len(questions) + 1
         questions.append(question(number))
         held.append((number, settle))
-        return number
+        return Parked(number, held=False)
 
     hooks = HookRegistry()
     if scope is not None:

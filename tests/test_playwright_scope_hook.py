@@ -84,7 +84,7 @@ def _config(sock: Path, port: int) -> dict[str, Any]:
 def _load(config: dict[str, Any]) -> Any:
     """The package's scope hook, registered as core's loader registers it: the
     module and entry point its manifest names, and only its ``config_keys``."""
-    from chief.hooks.registry import HookRegistry, PackageHookRegistrar
+    from chief.hooks import HookRegistry, PackageHookRegistrar
 
     manifest = yaml.safe_load((PACKAGE / "manifest.yaml").read_text())
     spec = importlib.util.spec_from_file_location(
