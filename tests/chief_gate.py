@@ -16,7 +16,6 @@ from typing import Any
 
 from chief.approvals import Answer, Approval
 from chief.audit import AuditLog
-from chief.config.coerce_scope import always_scope
 from chief.gate import GatedTools, GatePolicy
 from chief.gate_cards import Parked
 from chief.gate_rules import CoreRules
@@ -24,6 +23,11 @@ from chief.hooks.registry import HookRegistry
 from chief.hooks.scope import ScopeHook, scope_reader
 from chief.provider.base import ToolCall, ToolSpec
 from chief.tools import Tool, ToolContext, ToolRegistry
+
+try:
+    from chief.config.coerce import always_scope
+except ImportError:  # core v0.28.0 and older
+    from chief.config.coerce_scope import always_scope
 
 Run = Callable[..., Awaitable[str]]
 SESSION = "cli:t"
