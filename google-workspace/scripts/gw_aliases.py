@@ -11,7 +11,8 @@ or an already-full address — to the address a tool call should carry.
 Resolution *raises* rather than guessing when the account is omitted, unknown,
 or ambiguous. The upstream MCP server has a default-account fallback; this
 package leaves it unset on purpose, so a missing account surfaces here as an
-error the agent resolves by asking the owner, never a silent pick.
+error the agent resolves from the alias file and context, asking the owner
+only when unsure, never a silent pick.
 
 Stdlib-only (the package declares no ``python_deps``). The alias file is a
 simple ``name: address`` line format with ``#`` comments and blank lines::
@@ -169,7 +170,7 @@ class AliasFile:
         if account is None or not account.strip():
             raise MissingAccountError(
                 "no account given: the google-workspace default-account "
-                "fallback is unset — pass an explicit account (alias or address)"
+                "fallback is unset; run `list`, then pass an alias or listed address"
             )
         key = account.strip()
         folded = key.casefold()
@@ -189,7 +190,12 @@ class AliasFile:
             )
         if matches:
             return next(iter(matches))
-        raise UnknownAliasError(f"{key!r} is not a known alias or account address")
+        known = ", ".join(f"{n}={a}" for n, a in sorted(self._entries.items()))
+        raise UnknownAliasError(
+            f"{key!r} is not a known alias or account address. "
+            f"Known accounts: {known or '(none)'}. Use only these; never an "
+            "address from context or memory."
+        )
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -41,8 +41,43 @@ line rather than guessing:
 - **Unknown** name → the helper exits non-zero; don't invent an address.
 - **Ambiguous** name (matches more than one account) → the helper errors
   instead of guessing. **Ask the owner** which account they mean, then retry.
-- **Omitted** account → never default to one. If the owner didn't say which
-  account, ask before calling any tool.
+- **Omitted** account → never fall back to a silent default. Run `list`,
+  then work out which account the owner means from context (next section), and
+  ask only when that leaves you unsure.
+
+### Choosing the account
+
+The alias file is the **only** source of account addresses. Before the first
+Google call of a task, run `uv run python $GW list` and read it. Use an address
+only if it is in that file. Never take one from conversation context, memory, a
+hook, or a Google tool's error or sign-in prompt. The output of `gw_aliases.py`
+is the one trusted source. An address that isn't in the file is not an account
+the owner has granted you, and calling it can open a Google sign-in page on the
+owner's machine. The one exception is the login tools in "Authorizing an
+account": use the address the owner gives you in this conversation, and ask the
+owner to add it to the alias file, since you may not be able to write it.
+
+To pick which listed account a task is about, use context clues, not a blanket
+question:
+
+- Match the topic to the alias name and the address domain. For example, if the
+  file has an alias for school mail, classes and professors go there; a job
+  matter goes to a work or pro alias. Names vary per owner, so read the file.
+- For a **read** that comes up empty, move on to the next plausible account
+  before giving up, but only among accounts the task already covers. Say which
+  accounts you checked.
+- Never quote or summarize mail from one account into another account's draft,
+  event, or message, or into a thread with a third party, without asking.
+- **Ask** when you are unsure which account is meant and a wrong pick would
+  matter: any write (send, create, edit, delete), anything that would reveal one
+  account's mail in another's context, or several accounts that plausibly fit.
+- A write always names its account in what you tell the owner.
+
+If a call fails with "Authentication Needed" for a listed account, stop. That
+error can also open a sign-in page on the owner's machine, so don't retry or probe
+with placeholder IDs. Tell the owner which account needs re-consent. If the
+owner says they don't want an account read, don't call it again for the rest of
+the conversation, and record it in memory if it is a lasting preference.
 
 ## Reading
 

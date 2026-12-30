@@ -66,8 +66,10 @@ so it deletes the local tokens and tells the owner exactly how to finish.
    confirm they have done it. This uninstall deliberately does **not** revoke
    automatically: a partial/failed programmatic revoke would leave the owner
    unsure of the real state, and a clear instruction they complete is safer.
-7. `restart` to bring the change live (the server no longer launches; the hooks
+7. Remove the `## Google accounts` section from the host's `Instructions.md`
+   (added by INSTALL step 11), or the host will keep running a deleted script.
+8. `restart` to bring the change live (the server no longer launches; the hooks
    no longer load).
-8. Delete this `UNINSTALL.md` from the cloned package
+9. Delete this `UNINSTALL.md` from the cloned package
    (`data/packages/google-workspace/UNINSTALL.md`) — its absence signals the
    uninstall completed.
