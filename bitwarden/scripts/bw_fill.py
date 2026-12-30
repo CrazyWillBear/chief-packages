@@ -210,6 +210,13 @@ async def _frames(page: Page) -> list[Frame]:
     return frames((await page.send("Page.getFrameTree"))["frameTree"])
 
 
+def _still_there(frame: Frame, found: list[Frame]) -> Frame | None:
+    """``frame`` as it is now; None once it holds another page."""
+    return next(
+        (f for f in found if (f.id, f.loader_id) == (frame.id, frame.loader_id)), None
+    )
+
+
 async def _eval(page: Page, ctx: int, action: str, gesture: bool = False) -> Any:
     params = {
         "expression": f"({PAGE_JS})({json.dumps(action)})",
@@ -283,7 +290,7 @@ async def _scan(
         raise cdp_client.CdpError("the page is not ready")
     check_site(login, top.url)
     _check_passkey(login, top.url)
-    first: Scan | None = None
+    scan: Scan | None = None
     for frame in found:
         if not _frame_ok(login, frame.url):
             continue
@@ -292,12 +299,14 @@ async def _scan(
             continue
         seen = await _eval(page, ctx, "detect")
         if frame is top:
-            first = Scan(frame, ctx, seen, seen["ready"])
-        if first is not None and wants(seen):
-            return Scan(frame, ctx, seen, first.ready)
-    if first is None:
+            scan = Scan(frame, ctx, seen, seen["ready"])
+        if scan is not None and wants(seen):
+            scan = Scan(frame, ctx, seen, scan.ready)
+            break
+    # A page that arrived after the listing was seen under the old page's id.
+    if scan is None or not _still_there(scan.frame, await _frames(page)):
         raise cdp_client.CdpError("the page is not ready")
-    return first
+    return scan
 
 
 async def _poll(
@@ -321,10 +330,9 @@ async def _poll(
 
 async def _recheck(page: Page, scan: Scan, login: Login) -> None:
     found = await _frames(page)
-    now = next((f for f in found if f.id == scan.frame.id), None)
+    now = _still_there(scan.frame, found)
     if (
         now is None
-        or now.loader_id != scan.frame.loader_id
         or not _frame_ok(login, found[0].url)
         or not _on_approved_site(login, found[0].url)
         or not _frame_ok(login, now.url)
