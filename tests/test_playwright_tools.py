@@ -108,6 +108,8 @@ def test_one_server_runs_the_host_with_session_context() -> None:
     ]
     # The host keys one browser tab per chief session on this.
     assert entry["session_context"] is True
+    # Chrome's window has nowhere to go while a Mac chief's desktop is closed.
+    assert entry["needs_desktop"] is True
     env = entry["env"]
     base = "/home/o/chief/data/playwright"
     assert env["PLAYWRIGHT_MCP"] == f"{base}/server/node_modules/.bin/playwright-mcp"

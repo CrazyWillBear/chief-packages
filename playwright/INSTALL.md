@@ -50,7 +50,8 @@ and **Funnel off** (install refuses to mount `/browser` while Funnel is on:
 it would put the login viewer on the public internet).
 
 - **macOS:** Chrome in `/Applications`, and chief's account logged into its desktop:
-  a window can't open without one.
+  a window can't open without one. Until it is, chief doesn't start the browser, and
+  calls to it say so (`needs_desktop: true` in the server's entry).
 - **Linux:** `google-chrome` or `google-chrome-stable` on PATH, plus `xvfb-run` with
   `xauth` for the virtual screen and Mesa's drivers for WebGL. No desktop is needed.
   On Debian and Ubuntu: `xvfb xauth libgl1-mesa-dri`. Chief can't install these
@@ -73,7 +74,7 @@ it would put the login viewer on the public internet).
      `tailscale serve --bg --set-path /browser http://127.0.0.1:8131`;
    - wires `config.yaml` via `playwright_tools.py wire`: the `playwright`
      server (`packages/playwright/.venv/bin/python …browser_host.py`,
-     absolute paths; `session_context: true`; env: the pinned binary, profile, output
+     absolute paths; `session_context: true`; `needs_desktop: true`; env: the pinned binary, profile, output
      and workspace dirs — children's file access is confined to the
      workspace — ports, public link base, node's `PATH`), removing the older
      two-server layout's `browser-login` entry if present; the read tools +
