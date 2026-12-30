@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import json
 from collections.abc import Callable, Iterator
@@ -50,17 +51,21 @@ class NavigatingPage:
     def __init__(self, url: str, then: str) -> None:
         self.url, self.then = url, then
         self.loader = 1
+        self.looked = False
         self.sent: list[str] = []
 
     async def send(self, method: str, params: dict[str, Any] | None = None) -> Any:
         self.sent.append(method)
         if method == "Page.getFrameTree":
             frame = {"id": "f", "loaderId": str(self.loader), "url": self.url}
+            if self.looked:  # the listing that ends a look
+                self.url, self.loader = self.then, self.loader + 1
+                self.looked = False
             return {"frameTree": {"frame": frame}}
         if method == "Page.createIsolatedWorld":
             return {"executionContextId": 1}
         if method == "Runtime.evaluate":
-            self.url, self.loader = self.then, self.loader + 1
+            self.looked = True
             seen = {"password": True, "username": True, "code": False, "ready": True}
             return {"result": {"value": seen}}
         return {}
@@ -200,6 +205,33 @@ def test_a_tab_that_is_still_loading_is_waited_for(
 def test_a_username_first_login(chrome_port: int, site: bitwarden_site.Site) -> None:
     assert _fill(chrome_port, f"http://127.0.0.1:{site.port}/two-step") == "logged_in"
     assert [path for path, _, _ in site.posts] == ["/two-step/user", "/session"]
+    assert _posted_password(site) == ["/session"]
+
+
+def test_a_page_that_arrives_during_a_look_is_looked_at_again(
+    chrome_port: int, site: bitwarden_site.Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    listed, submit = bw_fill._frames, bw_fill._submit
+    stale: list[list[bw_fill.Frame]] = []
+
+    async def submit_then_arrive(page: bw_fill.Page, scan: bw_fill.Scan) -> None:
+        before = await listed(page)
+        await submit(page, scan)
+        if scan.seen["password"]:
+            return
+        async with asyncio.timeout(20):
+            while True:
+                with contextlib.suppress(cdp_client.CdpError):  # mid-navigation
+                    if (await bw_fill._everywhere(page, "detect"))[0]["password"]:
+                        break
+        stale.append(before)  # the next look lists the page that just left
+
+    async def frames(page: bw_fill.Page) -> list[bw_fill.Frame]:
+        return stale.pop() if stale else await listed(page)
+
+    monkeypatch.setattr(bw_fill, "_submit", submit_then_arrive)
+    monkeypatch.setattr(bw_fill, "_frames", frames)
+    assert _fill(chrome_port, f"http://127.0.0.1:{site.port}/two-step") == "logged_in"
     assert _posted_password(site) == ["/session"]
 
 
