@@ -179,6 +179,8 @@ def server_entry(root: Path, host: Host) -> dict[str, Any]:
             str(root / "skills" / "playwright" / "scripts" / "browser_host.py"),
         ],
         "session_context": True,
+        # A Mac chief without its desktop doesn't start this, and says why.
+        "needs_desktop": True,
         "env": {
             "PLAYWRIGHT_MCP": str(
                 base / "server" / "node_modules" / ".bin" / "playwright-mcp"
