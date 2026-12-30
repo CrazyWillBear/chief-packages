@@ -46,7 +46,7 @@ class Box:
         result: str = await self.gated.dispatch(call)
         return result
 
-    async def settle(self, verdict: Approval = Approval.ALWAYS) -> str:
+    async def settle(self, verdict: Approval = Approval.EVERYWHERE) -> str:
         """Answer the oldest open card; what its thread is woken with."""
         number, settle = self.held.pop(0)
         told: str = (await settle(number, Answer(verdict))).text
@@ -104,6 +104,7 @@ def gate_from_config(
         question: Callable[[int], str],
         settle: Callable[..., Any],
         notice: str,
+        call: str,
     ) -> Parked:
         number = len(questions) + 1
         questions.append(question(number))

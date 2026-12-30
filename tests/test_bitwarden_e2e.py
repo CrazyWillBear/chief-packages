@@ -653,7 +653,7 @@ def test_a_carded_run_goes_through_the_real_gate(
         assert RAN in told, told
         await box.call(tool, **wanted)  # "once" was once
         assert len(box.questions) == 2
-        await box.settle(Approval.ALWAYS)
+        await box.settle(Approval.EVERYWHERE)
         assert await box.call(tool, **wanted) == RAN
         assert len(box.questions) == 2
         await box.call(tool, **{**wanted, "command": "env"})
