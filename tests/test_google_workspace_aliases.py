@@ -151,8 +151,8 @@ def test_unknown_account_error_lists_known_accounts() -> None:
 
 def _skill_section() -> str:
     text = SKILL_PATH.read_text()
-    start = text.index("### Choosing the account")
-    return " ".join(text[start : (text.find("\n## ", start) % (len(text) + 1) if text.find("\n## ", start) != -1 else len(text))].lower().split())
+    section = text[text.index("### Choosing the account") :].split("\n## ", 1)[0]
+    return " ".join(section.lower().split())
 
 
 def _install_snippet() -> str:
