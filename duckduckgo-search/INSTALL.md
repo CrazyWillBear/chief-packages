@@ -8,9 +8,9 @@ Works on any platform. Gives chief keyless web search via the `ddgs` CLI.
    (it needs the network). It copies the skill verbatim to
    `skills/duckduckgo-search/`, builds the package's Python environment
    (`ddgs`) in `packages/duckduckgo-search/` (`chief.pkg.env sync`), and
-   records the install in the registry (`chief.registry_apply`). No config
-   keys.
-2. `restart` — brings the skill live.
+   records the install in the registry (`chief.registry_apply`).
+2. `restart`, only so chief reads the `shell.network_commands` entry the script
+   added. Skip it if the entry was already there: the skill itself needs none.
 3. Verify: `uv run --project packages/duckduckgo-search ddgs text -q "test" -m 2 -o json` returns results. Empty
    output can mean momentary rate limiting — retry once after a pause before
    concluding it's broken.

@@ -21,8 +21,9 @@ One directory per package:
 
 Install and uninstall are **document-driven**: the agent reads `INSTALL.md` /
 `UNINSTALL.md` and carries out the steps with its own file tools
-(`write_file`, `edit_file`) plus a guarded `restart`. There is no install tool
-and no package manager daemon — `chief-pkg` only *discovers*
+(`write_file`, `edit_file`), plus a `restart` only when the package has hooks, an
+MCP server or config that is read at boot: skills go live without one. There is no
+install tool and no package manager daemon — `chief-pkg` only *discovers*
 (`chief-pkg list` / `chief-pkg search <query>`, `--installed` to filter).
 
 The last step of every `UNINSTALL.md` deletes the `UNINSTALL.md` itself; its

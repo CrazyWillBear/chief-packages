@@ -12,4 +12,4 @@ store).
    says otherwise.
 4. Delete this `UNINSTALL.md` from the cloned package
    (`data/packages/memory/UNINSTALL.md`) — its absence signals completion.
-5. `restart` to bring the change live.
+5. No restart: the skill is gone within about five seconds.

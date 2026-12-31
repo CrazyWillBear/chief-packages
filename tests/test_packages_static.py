@@ -106,6 +106,27 @@ def test_skill_within_package_rejects_escape(tmp_path: Path) -> None:
     assert not _skill_within_package(manifest, "/etc")
 
 
+@pytest.mark.parametrize(
+    "manifest_path", MANIFESTS, ids=[p.parent.name for p in MANIFESTS]
+)
+def test_only_a_package_that_needs_a_restart_asks_for_one(manifest_path: Path) -> None:
+    # A restart cuts off subagents and open approval cards. Skills go live without
+    # one; hooks, MCP servers and config.yaml are read at boot.
+    pkg = manifest_path.parent
+    data = yaml.safe_load(manifest_path.read_text())
+    installer = (pkg / "install.sh").read_text()
+    boots = bool(data.get("hooks") or data.get("mcp_servers"))
+    asks = {
+        name: "`restart`" in (pkg / name).read_text()
+        for name in ("INSTALL.md", "UNINSTALL.md")
+    }
+    assert asks == {
+        "INSTALL.md": boots or "chief.config_apply" in installer,
+        "UNINSTALL.md": boots,
+    }
+    assert boots or "`restart`" not in installer
+
+
 INSTALLERS = sorted(repo_root().glob("*/install.sh"))
 
 

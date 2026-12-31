@@ -13,7 +13,8 @@ change your future behavior, or it's clutter.
 ## Where things go
 
 - **Standalone skill** (prompt-only, no installs/config):
-  `skills/<name>/SKILL.md` via a guarded self-edit. Live after `restart`.
+  `skills/<name>/SKILL.md` with your file tools. Live within about five
+  seconds, no restart.
 - **Package** (needs a CLI, Python deps, config keys, or scripts):
   `packages/<name>/` with `manifest.yaml`, `skills/<name>/SKILL.md`,
   `install.sh`, `INSTALL.md`, `UNINSTALL.md`. Copy the shape of an existing
@@ -56,7 +57,7 @@ change your future behavior, or it's clutter.
 2. Check `skills/` for overlap — extend before creating.
 3. Write the file(s) with your file tools; standalone skills straight into
    `skills/`, packages under `packages/` + run their install.sh.
-4. `restart` — the done-check validates and the guarded commit lands it.
-   The new skill is only in your prompt after the restart.
+4. No restart: the new skill is in your prompt within about five seconds. A
+   package with hooks, an MCP server or config keys does need a `restart`.
 5. Next time the workflow comes up, follow the skill — and fix it where it
    proves wrong. A skill nobody corrects goes stale.

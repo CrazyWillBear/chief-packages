@@ -14,7 +14,7 @@ to do**. It depends on the `memory` package: `Soul.md` lives in that store
    file tools.
 3. Record it: add a `soul: {source: cloned, commit: <this repo's HEAD>}` entry
    to `data/installed.yaml`.
-4. `restart` — the done-check runs and the skill goes live.
+4. No restart: the skill is live within about five seconds.
 5. Read the installed `skills/soul/SKILL.md`, then read `data/memory/Soul.md` to
    see the seeded starter and make it yours over time (see the skill). The
    session picks up `Soul.md` automatically and re-reads it every turn, so every

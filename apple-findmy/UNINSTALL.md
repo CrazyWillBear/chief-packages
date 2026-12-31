@@ -5,6 +5,6 @@
 3. Remove any location-tracking monitor you created for it (`monitor` tool).
 4. Delete this `UNINSTALL.md` (`data/packages/apple-findmy/UNINSTALL.md`) — its
    absence signals the uninstall completed.
-5. `restart` to bring the change live. The owner may also revoke the Screen
-   Recording / Accessibility grants in System Settings and remove the CLI
-   with `brew uninstall peekaboo` (leave it if they use it elsewhere).
+5. No restart: the skill is gone within about five seconds. The owner may
+   also revoke the Screen Recording / Accessibility grants in System Settings
+   and remove the CLI with `brew uninstall peekaboo` (leave it if they use it elsewhere).

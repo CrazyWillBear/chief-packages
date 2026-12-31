@@ -5,7 +5,7 @@
 # every turn on its own, so seeding the file is the whole install.
 #
 # Depends on the memory package: Soul.md lives in that store (data/memory/) and
-# is versioned by the same git repo. Run it from your repo root, then `restart`.
+# is versioned by the same git repo. Run it from your repo root.
 # It copies from its own dir, so it works wherever the package is cloned; the
 # destination skills/ + data/memory paths are repo-root-relative.
 set -euo pipefail
