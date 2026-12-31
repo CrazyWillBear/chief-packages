@@ -12,7 +12,7 @@ part of this install; the skill covers when and how to offer it.
    (`pymupdf`, `pymupdf4llm`, `python-docx`) in `packages/ocr-and-documents/`
    (`chief.pkg.env sync`), and records the install in the registry
    (`chief.registry_apply`). No config keys.
-2. `restart` — brings the skill live.
+2. No restart: the skill is live within about five seconds.
 3. Verify: extract text from any PDF on disk (or generate one:
    `uv run --project packages/ocr-and-documents python -c "import pymupdf; d=pymupdf.open(); p=d.new_page();
    p.insert_text((72,72),'hello'); d.save('/tmp/t.pdf')"` then extract it and

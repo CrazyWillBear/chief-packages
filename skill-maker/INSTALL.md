@@ -7,6 +7,6 @@ Works anywhere — prompt policy only, no dependencies or config.
 1. Run `bash data/packages/skill-maker/install.sh` with the `shell` tool. It
    copies the skill verbatim to `skills/skill-maker/` and records the
    install in the registry (`chief.registry_apply`).
-2. `restart` — the guarded commit brings the skill live.
+2. No restart: the skill is live within about five seconds.
 3. Read the installed skill once; from then on it governs how you turn
    recurring workflows into skills and packages.

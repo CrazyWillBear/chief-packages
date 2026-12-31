@@ -12,7 +12,7 @@ skill plus an empty store.
    can also do these steps by hand with your file tools.
 2. Record it: add a `memory: {source: cloned, commit: <this repo's HEAD>}`
    entry to `data/installed.yaml`.
-3. `restart` — the done-check runs and the skill goes live.
+3. No restart: the skill is live within about five seconds.
 4. Read the installed `skills/memory/SKILL.md` once so the recall/save/index
    rules are fresh this session.
 

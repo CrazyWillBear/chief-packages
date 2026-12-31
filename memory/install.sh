@@ -4,9 +4,8 @@
 # tools, not new code — there is nothing to build or configure here.
 # Interactive steps (read the skill once after install) stay in INSTALL.md.
 #
-# Run it from your repo root, then `restart` (the done-check + rollback
-# seatbelt). It copies from its own dir, so it works wherever the package is
-# cloned; the destination store lives at the repo-root-relative data/memory.
+# Run it from your repo root. It copies from its own dir, so it works wherever the
+# package is cloned; the destination store lives at the repo-root-relative data/memory.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

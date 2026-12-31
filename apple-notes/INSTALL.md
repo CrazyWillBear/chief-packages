@@ -9,7 +9,7 @@ Notes.app signed into iCloud (for cross-device sync) and Homebrew.
    installs the `memo` CLI (`brew install antoniorodr/memo/memo`, idempotent),
    copies the skill verbatim to `skills/apple-notes/`, and records the install
    in the registry (`chief.registry_apply`). No config keys.
-2. `restart` — the guarded commit brings the skill live.
+2. No restart: the skill is live within about five seconds.
 3. Verify: run `memo notes` with the `shell` tool. The **first** run triggers
    a macOS Automation → Notes prompt on the owner's screen — tell them to
    approve it (System Settings → Privacy & Security → Automation if they

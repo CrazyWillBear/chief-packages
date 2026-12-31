@@ -8,4 +8,5 @@
    `config.yaml` (leave any other entries).
 4. Delete this `UNINSTALL.md` (`data/packages/duckduckgo-search/UNINSTALL.md`) —
    its absence signals the uninstall completed.
-5. `restart` to bring the change live.
+5. No restart: the skill is gone within about five seconds, and the
+   `shell.network_commands` entry still in memory only names a command that is gone.

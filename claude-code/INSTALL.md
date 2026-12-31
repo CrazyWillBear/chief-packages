@@ -19,6 +19,6 @@ fine. Verify from chief's own shell tool, not from an SSH probe.
 2. Run `bash data/packages/claude-code/install.sh` with the `shell` tool. It
    copies the skill verbatim to `skills/claude-code/` and records the
    install in the registry (`chief.registry_apply`). No config keys.
-3. `restart` — the guarded commit brings the skill live.
+3. No restart: the skill is live within about five seconds.
 4. Read the installed skill once — the two rules that matter: never target
    chief's own repo, and always relay `total_cost_usd` to the owner.

@@ -13,4 +13,4 @@ affecting the prompt, the owner must also move/rename `data/memory/Soul.md`.
    gone; if so, move it aside (the store's git history still holds it).
 4. Delete this `UNINSTALL.md` from the cloned package
    (`data/packages/soul/UNINSTALL.md`) — its absence signals completion.
-5. `restart` to bring the change live.
+5. No restart: the skill is gone within about five seconds.

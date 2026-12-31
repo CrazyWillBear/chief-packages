@@ -12,7 +12,7 @@ package works by UI automation, so two privacy grants are unavoidable.
    idempotent), copies the skill verbatim to `skills/apple-findmy/`, and
    records the install in the registry (`chief.registry_apply`). No config
    keys.
-2. `restart` — the guarded commit brings the skill live.
+2. No restart: the skill is live within about five seconds.
 3. Walk the owner through the grants for the daemon's host process (System
    Settings → Privacy & Security):
    - **Screen Recording** — peekaboo captures the FindMy window.

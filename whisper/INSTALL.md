@@ -10,7 +10,7 @@ formulae — mention that to the owner before running.
    `whisper-cpp` + `ffmpeg`, fetches `ggml-base.bin` to `data/whisper/`,
    copies the skill verbatim to `skills/whisper/`, and records the install
    in the registry (`chief.registry_apply`). No config keys.
-2. `restart` — the guarded commit brings the skill live.
+2. No restart: the skill is live within about five seconds.
 3. Verify end-to-end: generate a spoken test clip and transcribe it —
    `say -o /tmp/t.aiff "testing one two three"` (macOS), then
    `ffmpeg -y -i /tmp/t.aiff -ar 16000 -ac 1 /tmp/t.wav`, then

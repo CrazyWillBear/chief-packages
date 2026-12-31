@@ -6,4 +6,4 @@
 3. Deregister: `uv run python -m chief.registry_apply ocr-and-documents --remove`.
 4. Delete this `UNINSTALL.md` (`data/packages/ocr-and-documents/UNINSTALL.md`) —
    its absence signals the uninstall completed.
-5. `restart` to bring the change live.
+5. No restart: the skill is gone within about five seconds.
