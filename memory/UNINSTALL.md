@@ -2,9 +2,8 @@
 
 This removes the memory *skill* and stops the discipline. Your actual notes in
 `data/memory/` are the owner's data — **do not delete them** unless the owner
-explicitly asks; they are git-backed and can be re-adopted later. Note `soul`
-depends on this store; if `soul` is installed, uninstall it first (or keep the
-store).
+explicitly asks; they are git-backed and can be re-adopted later. Chief keeps
+its own `Soul.md` and `Instructions.md` there too.
 
 1. Delete the installed skill dir `skills/memory/`.
 2. Remove the `memory` entry from `data/installed.yaml`.
